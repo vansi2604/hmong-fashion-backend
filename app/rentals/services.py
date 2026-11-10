@@ -1,0 +1,241 @@
+import uuid
+from datetime import date, datetime
+from typing import List, Optional
+from sqlalchemy import and_, select
+from sqlalchemy.orm import Session
+
+from app.auth.models import User
+from app.core.exceptions import (
+    BadRequestException,
+    ForbiddenException,
+    NotFoundException,
+)
+from app.core.redis import get_redis
+from app.products.models import Product
+from app.rentals.models import RentalBooking
+from app.rentals.schemas import RentalBookingCreate, RentalBookingUpdateStatus
+
+
+def generate_rental_code() -> str:
+    """Tạo mã đơn thuê trang phục định dạng RENT-YYYYMMDD-XXXX."""
+    date_str = datetime.now().strftime("%Y%m%d")
+    short_uuid = uuid.uuid4().hex[:6].upper()
+    return f"RENT-{date_str}-{short_uuid}"
+
+
+def check_rental_overlap(
+    db: Session,
+    product_id: int,
+    start_date: date,
+    end_date: date,
+) -> bool:
+    """Checks if there is an existing confirmed booking overlapping the given dates."""
+    stmt = select(RentalBooking).where(
+        and_(
+            RentalBooking.product_id == product_id,
+            RentalBooking.status.in_(["PENDING", "CONFIRMED", "ACTIVE"]),
+            RentalBooking.start_date <= end_date,
+            RentalBooking.end_date >= start_date,
+        )
+    )
+    conflicting = db.execute(stmt).first()
+    return conflicting is not None
+
+
+def acquire_rental_hold(
+    product_id: int,
+    start_date: date,
+    end_date: date,
+    ttl_seconds: int = 300,
+) -> bool:
+    """Attempts to place a temporary Redis lock/hold for reserving a slot during checkout."""
+    redis = get_redis()
+    if not redis:
+        return True  # Redis not available, fall back to DB checks
+
+    lock_key = f"rental:hold:{product_id}:{start_date}:{end_date}"
+    # SET NX with expiry
+    try:
+        acquired = redis.set(lock_key, "locked", nx=True, ex=ttl_seconds)
+        return bool(acquired)
+    except Exception:
+        return True
+
+
+def release_rental_hold(product_id: int, start_date: date, end_date: date) -> None:
+    """Releases the temporary Redis hold."""
+    redis = get_redis()
+    if redis:
+        lock_key = f"rental:hold:{product_id}:{start_date}:{end_date}"
+        try:
+            redis.delete(lock_key)
+        except Exception:
+            pass
+
+
+def create_rental_booking(
+    db: Session,
+    booking_in: RentalBookingCreate,
+    user_id: Optional[int] = None,
+) -> RentalBooking:
+    """Tạo đơn thuê trang phục mới (kèm xác thực sản phẩm tồn tại và thông tin người thuê)."""
+    # 1. Kiểm tra sản phẩm tồn tại & hỗ trợ cho thuê
+    product = db.get(Product, booking_in.product_id)
+    if not product:
+        raise NotFoundException(
+            message=f"Không tìm thấy sản phẩm thuê với ID {booking_in.product_id}.",
+            error_code="PRODUCT_NOT_FOUND",
+        )
+    if not product.is_active or product.rental_price_per_day <= 0:
+        raise BadRequestException(
+            message=f"Sản phẩm '{product.name}' hiện không khả dụng cho dịch vụ thuê trang phục.",
+            error_code="PRODUCT_NOT_FOR_RENT",
+        )
+
+    # 2. Xử lý thông tin người đặt
+    customer_name = booking_in.customer_name
+    customer_phone = booking_in.customer_phone
+
+    if user_id:
+        user = db.get(User, user_id)
+        if user:
+            if not customer_name:
+                customer_name = (
+                    user.profile.full_name
+                    if user.profile and user.profile.full_name
+                    else user.username
+                )
+            if not customer_phone:
+                customer_phone = user.phone
+
+    if not customer_name or not customer_phone:
+        raise BadRequestException(
+            message="Vui lòng cung cấp họ tên và số điện thoại liên lạc để đặt thuê đồ.",
+            error_code="MISSING_CONTACT_INFO",
+        )
+
+    # 3. Tính toán tổng giá thuê
+    days = (booking_in.end_date - booking_in.start_date).days + 1
+    total_price = (
+        booking_in.total_price
+        if (booking_in.total_price and booking_in.total_price > 0)
+        else float(days * product.rental_price_per_day)
+    )
+
+    booking = RentalBooking(
+        booking_code=generate_rental_code(),
+        user_id=user_id,
+        product_id=booking_in.product_id,
+        customer_name=customer_name,
+        customer_phone=customer_phone,
+        start_date=booking_in.start_date,
+        end_date=booking_in.end_date,
+        total_price=total_price,
+        deposit_amount=booking_in.deposit_amount or 0.0,
+        deposit_status="PENDING_DEPOSIT",
+        status="PENDING",
+    )
+    db.add(booking)
+    db.commit()
+    db.refresh(booking)
+    return booking
+
+
+def get_rental_bookings(
+    db: Session,
+    user_id: Optional[int] = None,
+    product_id: Optional[int] = None,
+    order_status: Optional[str] = None,
+    customer_phone: Optional[str] = None,
+    skip: int = 0,
+    limit: int = 50,
+) -> List[RentalBooking]:
+    """Retrieves list of rental bookings with filters."""
+    stmt = select(RentalBooking)
+    if user_id is not None:
+        stmt = stmt.where(RentalBooking.user_id == user_id)
+    if product_id is not None:
+        stmt = stmt.where(RentalBooking.product_id == product_id)
+    if order_status is not None:
+        stmt = stmt.where(RentalBooking.status == order_status.upper())
+    if customer_phone is not None:
+        stmt = stmt.where(RentalBooking.customer_phone == customer_phone)
+    stmt = stmt.order_by(RentalBooking.id.desc()).offset(skip).limit(limit)
+    return list(db.scalars(stmt).all())
+
+
+def get_rental_booking_by_id(db: Session, booking_id: int) -> Optional[RentalBooking]:
+    """Tìm đơn thuê trang phục theo ID."""
+    return db.get(RentalBooking, booking_id)
+
+
+def get_rental_booking_by_code(db: Session, booking_code: str) -> Optional[RentalBooking]:
+    """Tìm đơn thuê trang phục theo mã đơn (cho tra cứu công khai)."""
+    stmt = select(RentalBooking).where(RentalBooking.booking_code == booking_code)
+    return db.scalar(stmt)
+
+
+VALID_RENTAL_STATUSES = {"PENDING", "CONFIRMED", "ACTIVE", "RETURNED", "CANCELLED"}
+VALID_RENTAL_DEPOSIT_STATUSES = {"PENDING_DEPOSIT", "DEPOSITED", "REFUNDED"}
+
+
+def update_rental_booking(
+    db: Session,
+    booking: RentalBooking,
+    update_in: RentalBookingUpdateStatus,
+) -> RentalBooking:
+    """Cập nhật trạng thái đơn thuê, tiền cọc và ghi chú của nhân viên."""
+    if update_in.status:
+        upper_st = update_in.status.upper()
+        if upper_st not in VALID_RENTAL_STATUSES:
+            raise BadRequestException(
+                message=f"Trạng thái '{update_in.status}' không hợp lệ. Cho phép: {', '.join(sorted(VALID_RENTAL_STATUSES))}",
+                error_code="INVALID_STATUS",
+            )
+        booking.status = upper_st
+
+    if update_in.deposit_status:
+        upper_dep = update_in.deposit_status.upper()
+        if upper_dep not in VALID_RENTAL_DEPOSIT_STATUSES:
+            raise BadRequestException(
+                message=f"Trạng thái cọc '{update_in.deposit_status}' không hợp lệ. Cho phép: {', '.join(sorted(VALID_RENTAL_DEPOSIT_STATUSES))}",
+                error_code="INVALID_DEPOSIT_STATUS",
+            )
+        booking.deposit_status = upper_dep
+
+    if update_in.deposit_amount is not None:
+        booking.deposit_amount = update_in.deposit_amount
+        if booking.deposit_amount > 0 and not update_in.deposit_status:
+            booking.deposit_status = "DEPOSITED"
+
+    if update_in.staff_notes is not None:
+        booking.staff_notes = update_in.staff_notes
+
+    db.commit()
+    db.refresh(booking)
+    return booking
+
+
+def cancel_rental_booking(
+    db: Session,
+    booking: RentalBooking,
+    user_id: Optional[int] = None,
+    is_staff_or_admin: bool = False,
+) -> RentalBooking:
+    """Hủy lịch thuê trang phục."""
+    if not is_staff_or_admin and booking.user_id != user_id:
+        raise ForbiddenException(
+            message="Bạn không có quyền thao tác trên đơn thuê này.",
+            error_code="INSUFFICIENT_PERMISSIONS",
+        )
+
+    if booking.status not in ["PENDING"] and not is_staff_or_admin:
+        raise BadRequestException(
+            message="Đơn thuê đã được xác nhận hoặc đang hoạt động, không thể tự hủy. Vui lòng liên hệ nhân viên.",
+            error_code="RENTAL_CANNOT_BE_CANCELLED",
+        )
+
+    booking.status = "CANCELLED"
+    db.commit()
+    db.refresh(booking)
+    return booking

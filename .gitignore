@@ -35,6 +35,13 @@ ENV/
 env.bak/
 venv.bak/
 
+# Uploaded Media files
+uploads/
+
+# Database files
+*.db
+*.sqlite3
+
 # Testing & Coverage
 .pytest_cache/
 .coverage

@@ -1,120 +1,110 @@
-# Hmong Fashion Backend API
+# Hmong Fashion (H'Mông May) Backend API
 
-Hệ thống Backend RESTful API tinh gọn (minimal setup) xây dựng trên nền tảng **FastAPI** và **Python 3.12+**, sẵn sàng kết nối với Frontend Next.js (`hmong-fashion`).
-
----
-
-## 🛠️ Tech Stack
-
-- **Framework:** [FastAPI](https://fastapi.tiangolo.com/) (High performance, async, auto OpenAPI docs)
-- **ASGI Server:** [Uvicorn](https://www.uvicorn.org/)
-- **Configuration & Validation:** [Pydantic v2](https://docs.pydantic.dev/) & [pydantic-settings](https://docs.pydantic.dev/latest/concepts/pydantic_settings/)
-- **Database & ORM:** [SQLAlchemy 2.0](https://www.sqlalchemy.org/) + [Alembic](https://alembic.sqlalchemy.org/) (hỗ trợ SQLite cho dev, PostgreSQL cho production)
-- **Package & Environment Manager:** [uv](https://docs.astral.sh/uv/) (hoặc `pip` / `venv`)
-- **Testing:** [Pytest](https://pytest.org/) + [HTTPX](https://www.python-httpx.org/)
+Hệ thống RESTful Backend API xây dựng theo **Kiến trúc Feature-based (Module hóa theo nghiệp vụ)** trên nền tảng **FastAPI**, **SQLAlchemy 2.0**, và **Python 3.12+**.
 
 ---
 
-## 📁 Cấu trúc thư mục
+## 📁 Cấu trúc thư mục Feature-based
 
 ```text
-hmong-fashion-backend/
+hmong_may_backend/
+│
 ├── app/
-│   ├── __init__.py
-│   ├── main.py                  # Khởi tạo FastAPI app, CORS middleware, Lifespan
-│   ├── core/
-│   │   ├── __init__.py
-│   │   └── config.py            # Cấu hình Settings (đọc từ .env)
-│   ├── db/
-│   │   ├── __init__.py
-│   │   ├── base.py              # DeclarativeBase SQLAlchemy
-│   │   └── session.py           # Database engine & session generator (get_db)
-│   ├── schemas/
-│   │   ├── __init__.py
-│   │   └── health.py            # Pydantic schemas (Health check)
-│   └── api/
-│       ├── __init__.py
-│       └── v1/
-│           ├── __init__.py
-│           ├── router.py        # Central Router gom các endpoint v1
-│           └── endpoints/
-│               ├── __init__.py
-│               └── health.py    # Health check endpoint
-├── tests/
-│   ├── __init__.py
-│   ├── conftest.py              # Pytest fixtures & TestClient
-│   └── test_health.py           # Unit tests
-├── .env.example                 # Mẫu cấu hình môi trường
-├── .env                         # File cấu hình local (được gitignore)
-├── .gitignore                   # Quy tắc bỏ qua file rác / venv
-├── pyproject.toml               # Định nghĩa dependencies (uv / pip)
-├── requirements.txt             # Danh sách dependencies dạng pip
+│   ├── core/                  # Cấu hình chung, kết nối DB, Redis, bảo mật JWT
+│   │   ├── config.py          # Đọc biến môi trường (.env)
+│   │   ├── database.py        # SQLAlchemy engine, DeclarativeBase, get_db
+│   │   ├── redis.py           # Redis client & helper
+│   │   └── security.py        # Password hashing & JWT token
+│   │
+│   ├── auth/                  # ---- MODULE: XÁC THỰC & PHÂN QUYỀN RBAC ----
+│   │   ├── router.py          # API Auth (/auth/register, /login, /refresh-token, /me)
+│   │   ├── admin_router.py    # API Admin (/admin/users, /roles, /permissions)
+│   │   ├── models.py          # Models User, CustomerProfile, Role, Permission, UserToken
+│   │   ├── schemas.py         # Schemas validate request/response
+│   │   ├── services.py        # Business logic đăng ký, cấp token, phân quyền
+│   │   └── dependencies.py    # get_current_user, require_roles, require_permissions
+│   │
+│   ├── media/                 # ---- MODULE: QUẢN LÝ MEDIA TẬP TRUNG ----
+│   │   ├── router.py          # API upload phân cấp (/media/upload, /list, /{id})
+│   │   ├── models.py          # Model bảng media_files (folder, media_type)
+│   │   ├── schemas.py         # Schemas validate media response
+│   │   └── services.py        # Xử lý upload, validate file, lưu theo phân cấp
+│   │
+│   ├── products/              # ---- MODULE: SẢN PHẨM & PHỤ KIỆN ----
+│   │   ├── router.py          # API CRUD sản phẩm (/products/...)
+│   │   ├── models.py          # Model products & product_images (liên kết media_id)
+│   │   ├── schemas.py         # Schemas validate sản phẩm
+│   │   └── services.py        # Business logic sản phẩm & thư viện ảnh
+│   │
+│   ├── rentals/               # ---- MODULE: CHO THUÊ TRANG PHỤC ----
+│   │   ├── router.py          # API đặt thuê, check lịch (/rentals/...)
+│   │   ├── models.py          # Model rental_bookings
+│   │   ├── schemas.py         # Schemas validate lịch thuê
+│   │   └── services.py        # Thuật toán check trùng lịch & giữ chỗ Redis
+│   │
+│   ├── tailors/               # ---- MODULE: MAY ĐO THEO YÊU CẦU ----
+│   │   ├── router.py          # API tiếp nhận đơn may đo (/tailors/...)
+│   │   ├── models.py          # Model lưu số đo JSON & thông tin thiết kế
+│   │   ├── schemas.py         # Schema validate JSON số đo chi tiết
+│   │   └── services.py        # Xử lý đơn may đo & tiến độ thực hiện
+│   │
+│   ├── orders/                # ---- MODULE: ĐƠN HÀNG & THANH TOÁN ----
+│   │   ├── router.py          # API đặt hàng & tra cứu (/orders/...)
+│   │   ├── models.py          # Model bảng orders
+│   │   ├── schemas.py         # Schemas đơn hàng & trạng thái
+│   │   └── services.py        # Sinh mã đơn tự động & quản lý thanh toán
+│   │
+│   └── main.py                # Điểm khởi chạy FastAPI, mount static /uploads & routers
+│
+├── uploads/                   # Thư mục lưu trữ media phân cấp (được gitignore)
+│   ├── products/ (originals, thumbnails, zooms)
+│   ├── tailors/
+│   ├── banners/
+│   ├── avatars/
+│   └── videos/products/
+├── tests/                     # Unit test theo từng module
+│   ├── conftest.py
+│   └── test_health.py
+├── .env.example               # Mẫu cấu hình môi trường
+├── .env                       # File cấu hình local
+├── .gitignore
+├── pyproject.toml
+├── requirements.txt
 └── README.md
 ```
 
 ---
 
-## 🚀 Hướng dẫn khởi chạy
+## 🛠️ Cài đặt & Khởi chạy
 
-### Cách 1: Sử dụng `uv` (Khuyên dùng - Cực nhanh)
-
-1. Cài đặt dependencies và tạo môi trường ảo tự động:
-   ```bash
-   uv sync
-   ```
-
-2. Chạy server phát triển (Development Server):
-   ```bash
-   uv run uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
-   ```
-
-3. Chạy kiểm thử (Tests):
-   ```bash
-   uv run pytest
-   ```
-
----
-
-### Cách 2: Sử dụng `venv` và `pip` tiêu chuẩn
-
-1. Tạo và kích hoạt môi trường ảo:
-   ```bash
-   python3 -m venv .venv
-   source .venv/bin/activate
-   ```
-
-2. Cài đặt dependencies:
-   ```bash
-   pip install -r requirements.txt
-   ```
-
-3. Khởi chạy server:
-   ```bash
-   uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
-   ```
-
-4. Chạy kiểm thử:
-   ```bash
-   pytest
-   ```
-
----
-
-## 🌐 Các Endpoint có sẵn
-
-- **Trang chủ API:** [http://127.0.0.1:8000/](http://127.0.0.1:8000/)
-- **Health Check:** [http://127.0.0.1:8000/api/v1/health](http://127.0.0.1:8000/api/v1/health)
-- **Swagger UI (Interactive Docs):** [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs)
-- **ReDoc:** [http://127.0.0.1:8000/redoc](http://127.0.0.1:8000/redoc)
-
----
-
-## 📌 Khuyến nghị cho Initial Commit
-
-Để hoàn tất commit đầu tiên lên Git:
-
+### 1. Đồng bộ thư viện
 ```bash
-git add .
-git commit -m "feat: initial commit minimal fastapi backend setup"
-git push origin main
+uv sync
+# Hoặc dùng pip:
+pip install -r requirements.txt
 ```
+
+### 2. Khởi chạy Server
+```bash
+uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+```
+
+- **Swagger UI (Interactive API Docs):** [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs)
+- **Truy cập ảnh tĩnh:** [http://127.0.0.1:8000/uploads/{path}](http://127.0.0.1:8000/uploads/)
+
+### 3. Chạy kiểm thử tự động
+```bash
+pytest
+```
+
+
+---
+
+## 👥 Tài khoản mặc định hệ thống
+
+Hệ thống tự động khởi tạo sẵn các tài khoản sau khi khởi động server lần đầu:
+
+| Vai trò | Username | Mật khẩu mặc định | Email | Quyền hạn |
+| :--- | :--- | :--- | :--- | :--- |
+| **Quản trị viên (Admin)** | `admin` | `Admin@123456` | `admin@hmongfashion.com` | `ROLE_ADMIN` (Toàn quyền hệ thống, quản trị user) |
+| **Nhân viên 1 (Staff)** | `nhanvien1` | `Staff@123456` | `nhanvien1@hmongfashion.com` | `ROLE_STAFF` (Xử lý đơn hàng, may đo, sản phẩm) |

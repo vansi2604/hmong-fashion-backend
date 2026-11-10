@@ -6,7 +6,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    app_name: str = "Hmong Fashion API"
+    app_name: str = "Hmong May API"
     app_env: str = "development"
     debug: bool = True
     host: str = "0.0.0.0"
@@ -16,6 +16,10 @@ class Settings(BaseSettings):
         "http://127.0.0.1:3000",
     ]
     database_url: str = "sqlite:///./hmong_fashion.db"
+    redis_url: str = "redis://localhost:6379/0"
+    secret_key: str = "supersecretkeychangethisinproduction"
+    algorithm: str = "HS256"
+    access_token_expire_minutes: int = 60 * 24
 
     @field_validator("cors_origins", mode="before")
     @classmethod
