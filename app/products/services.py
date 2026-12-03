@@ -1,11 +1,144 @@
 import re
 from typing import List, Optional
-from sqlalchemy import select
-from sqlalchemy.orm import Session
-from app.core.exceptions import ConflictException, NotFoundException
+from sqlalchemy import or_, select
+from sqlalchemy.orm import Session, selectinload
+from app.categories.models import ProductCategory, ProductCategoryLink
+from app.categories.services import category_cache_value, collect_category_and_descendant_ids
+from app.core.exceptions import BadRequestException, ConflictException, NotFoundException
 from app.media.models import MediaFile
 from app.products.models import Product, ProductImage
 from app.products.schemas import ProductCreate, ProductUpdate
+
+
+def _product_load_options():
+    return (
+        selectinload(Product.images),
+        selectinload(Product.category_links).selectinload(ProductCategoryLink.category),
+    )
+
+
+def _find_category_by_identifier(db: Session, identifier: str) -> Optional[ProductCategory]:
+    cleaned = identifier.strip()
+    if not cleaned:
+        return None
+    if cleaned.isdigit():
+        by_id = db.get(ProductCategory, int(cleaned))
+        if by_id:
+            return by_id
+    return db.scalar(
+        select(ProductCategory).where(
+            or_(
+                ProductCategory.code == cleaned.upper(),
+                ProductCategory.slug == cleaned.lower(),
+            )
+        )
+    )
+
+
+def _sync_product_categories(
+    db: Session,
+    product: Product,
+    category_ids: Optional[List[int]],
+    primary_category_id: Optional[int],
+    legacy_category: Optional[str],
+    clear_legacy: bool = False,
+) -> None:
+    """Đồng bộ liên kết N-N trong `product_category_links` và cột tương thích `products.category`."""
+    if category_ids is not None:
+        unique_ids = list(dict.fromkeys(category_ids))
+        if not unique_ids:
+            if primary_category_id is not None:
+                raise BadRequestException(
+                    message="Không thể chỉ định primary_category_id khi danh sách category_ids rỗng.",
+                    error_code="INVALID_PRIMARY_CATEGORY",
+                )
+            product.category_links.clear()
+            product.category = None
+            return
+
+        categories = list(
+            db.scalars(select(ProductCategory).where(ProductCategory.id.in_(unique_ids))).all()
+        )
+        cat_map = {cat.id: cat for cat in categories}
+        missing = [cid for cid in unique_ids if cid not in cat_map]
+        if missing:
+            raise NotFoundException(
+                message=f"Không tìm thấy danh mục với ID: {missing}.",
+                error_code="CATEGORY_NOT_FOUND",
+            )
+
+        if primary_category_id is not None:
+            if primary_category_id not in cat_map:
+                raise BadRequestException(
+                    message="primary_category_id phải nằm trong danh sách category_ids.",
+                    error_code="INVALID_PRIMARY_CATEGORY",
+                )
+            primary_id = primary_category_id
+        else:
+            primary_id = unique_ids[0]
+
+        product.category_links.clear()
+        db.flush()
+        for cid in unique_ids:
+            product.category_links.append(
+                ProductCategoryLink(
+                    product_id=product.id,
+                    category_id=cid,
+                    is_primary=(cid == primary_id),
+                )
+            )
+        product.category = category_cache_value(cat_map[primary_id])
+        return
+
+    if primary_category_id is not None:
+        cat = db.get(ProductCategory, primary_category_id)
+        if not cat:
+            raise NotFoundException(
+                message=f"Không tìm thấy danh mục với ID {primary_category_id}.",
+                error_code="CATEGORY_NOT_FOUND",
+            )
+        found_link = False
+        for link in product.category_links:
+            is_match = link.category_id == primary_category_id
+            link.is_primary = is_match
+            if is_match:
+                found_link = True
+        if not found_link:
+            product.category_links.append(
+                ProductCategoryLink(
+                    product_id=product.id,
+                    category_id=primary_category_id,
+                    is_primary=True,
+                )
+            )
+        product.category = category_cache_value(cat)
+        return
+
+    if legacy_category is not None:
+        cleaned_legacy = legacy_category.strip()
+        if not cleaned_legacy:
+            product.category_links.clear()
+            product.category = None
+            return
+        matched = _find_category_by_identifier(db, cleaned_legacy)
+        if matched:
+            product.category_links.clear()
+            db.flush()
+            product.category_links.append(
+                ProductCategoryLink(
+                    product_id=product.id,
+                    category_id=matched.id,
+                    is_primary=True,
+                )
+            )
+            product.category = category_cache_value(matched)
+        else:
+            product.category = cleaned_legacy
+        return
+
+    if clear_legacy:
+        product.category_links.clear()
+        product.category = None
 
 
 def slugify(text: str) -> str:
@@ -50,6 +183,14 @@ def create_product(db: Session, product_in: ProductCreate) -> Product:
     db.add(product)
     db.flush()
 
+    _sync_product_categories(
+        db=db,
+        product=product,
+        category_ids=product_in.category_ids,
+        primary_category_id=product_in.primary_category_id,
+        legacy_category=product_in.category,
+    )
+
     # 3. Thêm các ảnh phụ nếu có
     if product_in.image_media_ids:
         for idx, m_id in enumerate(product_in.image_media_ids):
@@ -65,21 +206,63 @@ def create_product(db: Session, product_in: ProductCreate) -> Product:
                 db.add(img)
 
     db.commit()
-    db.refresh(product)
-    return product
+    return get_product_by_id(db, product.id)  # type: ignore[return-value]
 
 
 def get_products(
     db: Session,
     category: Optional[str] = None,
+    category_id: Optional[int] = None,
+    category_ids: Optional[List[int]] = None,
+    include_children: bool = True,
+    is_active: Optional[bool] = True,
     search: Optional[str] = None,
     skip: int = 0,
     limit: int = 50,
 ) -> List[Product]:
-    """Lấy danh sách sản phẩm có bộ lọc và phân trang."""
-    stmt = select(Product).where(Product.is_active == True)
-    if category:
-        stmt = stmt.where(Product.category == category)
+    """Lấy danh sách sản phẩm có bộ lọc đa danh mục N-N và phân trang."""
+    stmt = select(Product).options(*_product_load_options())
+    if is_active is not None:
+        stmt = stmt.where(Product.is_active == is_active)
+
+    if category_id is not None:
+        target_ids = (
+            collect_category_and_descendant_ids(db, category_id)
+            if include_children
+            else [category_id]
+        )
+        stmt = stmt.where(
+            Product.category_links.any(ProductCategoryLink.category_id.in_(target_ids))
+        )
+    elif category_ids:
+        all_target_ids: List[int] = []
+        for cid in category_ids:
+            if include_children:
+                all_target_ids.extend(collect_category_and_descendant_ids(db, cid))
+            else:
+                all_target_ids.append(cid)
+        stmt = stmt.where(
+            Product.category_links.any(
+                ProductCategoryLink.category_id.in_(list(dict.fromkeys(all_target_ids)))
+            )
+        )
+    elif category:
+        matched_cat = _find_category_by_identifier(db, category)
+        if matched_cat:
+            target_ids = (
+                collect_category_and_descendant_ids(db, matched_cat.id)
+                if include_children
+                else [matched_cat.id]
+            )
+            stmt = stmt.where(
+                or_(
+                    Product.category_links.any(ProductCategoryLink.category_id.in_(target_ids)),
+                    Product.category == category,
+                )
+            )
+        else:
+            stmt = stmt.where(Product.category == category)
+
     if search:
         stmt = stmt.where(Product.name.ilike(f"%{search}%"))
     stmt = stmt.order_by(Product.id.desc()).offset(skip).limit(limit)
@@ -87,13 +270,25 @@ def get_products(
 
 
 def get_product_by_id(db: Session, product_id: int) -> Optional[Product]:
-    """Tìm sản phẩm theo ID."""
-    return db.get(Product, product_id)
+    """Tìm sản phẩm theo ID kèm danh mục và ảnh."""
+    stmt = (
+        select(Product)
+        .options(*_product_load_options())
+        .where(Product.id == product_id)
+    )
+    return db.scalar(stmt)
 
 
 def update_product(db: Session, product: Product, product_in: ProductUpdate) -> Product:
-    """Cập nhật thông tin sản phẩm."""
+    """Cập nhật thông tin sản phẩm và danh mục N-N."""
     update_data = product_in.model_dump(exclude_unset=True)
+
+    has_cat_ids = "category_ids" in update_data
+    has_primary_cat_id = "primary_category_id" in update_data
+    has_legacy_cat = "category" in update_data
+    new_cat_ids = update_data.pop("category_ids", None)
+    new_primary_cat_id = update_data.pop("primary_category_id", None)
+    new_legacy_cat = update_data.pop("category", None)
 
     if "primary_media_id" in update_data and update_data["primary_media_id"]:
         media = db.get(MediaFile, update_data["primary_media_id"])
@@ -107,15 +302,31 @@ def update_product(db: Session, product: Product, product_in: ProductUpdate) -> 
     for field, value in update_data.items():
         setattr(product, field, value)
 
+    if has_cat_ids or has_primary_cat_id or has_legacy_cat:
+        _sync_product_categories(
+            db=db,
+            product=product,
+            category_ids=new_cat_ids if has_cat_ids else None,
+            primary_category_id=new_primary_cat_id if has_primary_cat_id else None,
+            legacy_category=new_legacy_cat if has_legacy_cat else None,
+            clear_legacy=(has_legacy_cat and new_legacy_cat is None and not has_cat_ids and not has_primary_cat_id),
+        )
+
     db.commit()
-    db.refresh(product)
-    return product
+    return get_product_by_id(db, product.id)  # type: ignore[return-value]
 
 
 def delete_product(db: Session, product: Product) -> None:
     """Xóa mềm (Soft delete) sản phẩm bằng cách ẩn khỏi danh sách (is_active = False)."""
     product.is_active = False
     db.commit()
+
+
+def restore_product(db: Session, product: Product) -> Product:
+    """Khôi phục sản phẩm đã xóa mềm (is_active = True)."""
+    product.is_active = True
+    db.commit()
+    return get_product_by_id(db, product.id)  # type: ignore[return-value]
 
 
 def hard_delete_product(db: Session, product: Product) -> None:
@@ -126,7 +337,7 @@ def hard_delete_product(db: Session, product: Product) -> None:
         active_rental = db.scalar(
             select(RentalBooking).where(
                 RentalBooking.product_id == product.id,
-                RentalBooking.status.in_(["PENDING", "CONFIRMED", "PICKED_UP"]),
+                RentalBooking.status.in_(["PENDING", "CONFIRMED", "ACTIVE", "PICKED_UP"]),
             )
         )
         if active_rental:

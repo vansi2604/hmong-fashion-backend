@@ -69,18 +69,18 @@ def seed_default_accounts(db: Session) -> None:
         admin_user = db.scalar(
             select(User).where(
                 or_(
-                    User.username == "admin",
-                    User.email == "admin@hmongfashion.com",
-                    User.phone == "0900000001",
+                    User.username == settings.admin_username,
+                    User.email == settings.admin_email,
+                    User.phone == settings.admin_phone,
                 )
             )
         )
         if not admin_user:
             admin_user = User(
-                username="admin",
-                email="admin@hmongfashion.com",
-                phone="0900000001",
-                password_hash=hash_password("Admin@123456"),
+                username=settings.admin_username,
+                email=settings.admin_email,
+                phone=settings.admin_phone,
+                password_hash=hash_password(settings.admin_password),
                 status="ACTIVE",
             )
             admin_user.roles = [admin_role]
@@ -97,18 +97,18 @@ def seed_default_accounts(db: Session) -> None:
         staff_user = db.scalar(
             select(User).where(
                 or_(
-                    User.username == "nhanvien1",
-                    User.email == "nhanvien1@hmongfashion.com",
-                    User.phone == "0900000002",
+                    User.username == settings.staff_username,
+                    User.email == settings.staff_email,
+                    User.phone == settings.staff_phone,
                 )
             )
         )
         if not staff_user:
             staff_user = User(
-                username="nhanvien1",
-                email="nhanvien1@hmongfashion.com",
-                phone="0900000002",
-                password_hash=hash_password("Staff@123456"),
+                username=settings.staff_username,
+                email=settings.staff_email,
+                phone=settings.staff_phone,
+                password_hash=hash_password(settings.staff_password),
                 status="ACTIVE",
             )
             staff_user.roles = [staff_role]

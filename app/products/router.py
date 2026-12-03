@@ -1,10 +1,17 @@
 from typing import List, Optional
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy.orm import Session
 
-from app.auth.dependencies import require_roles
+from app.auth.dependencies import get_optional_current_user, require_roles
+from app.auth.models import User
+from app.auth.services import extract_roles_and_permissions
 from app.core.database import get_db
-from app.core.exceptions import ErrorResponse, NotFoundException
+from app.core.exceptions import (
+    ErrorResponse,
+    ForbiddenException,
+    NotFoundException,
+    UnauthorizedException,
+)
 from app.products.schemas import ProductCreate, ProductResponse, ProductUpdate
 from app.products.services import (
     create_product,
@@ -12,6 +19,7 @@ from app.products.services import (
     get_product_by_id,
     get_products,
     hard_delete_product,
+    restore_product,
     update_product,
 )
 
@@ -43,13 +51,58 @@ router = APIRouter(
     ),
 )
 def list_products(
-    category: Optional[str] = Query(None, description="Lọc theo danh mục (ví dụ: TRADITIONAL, MODERN, ACCESSORIES)"),
+    category: Optional[str] = Query(
+        None,
+        description="Lọc theo slug, mã code hoặc ID danh mục (ví dụ: ao-khoac, TRADITIONAL, 4)",
+    ),
+    category_id: Optional[int] = Query(None, description="Lọc theo ID danh mục"),
+    category_ids: Optional[List[int]] = Query(
+        None,
+        description="Lọc sản phẩm thuộc một trong các ID danh mục (vd: ?category_ids=4&category_ids=5)",
+    ),
+    include_children: bool = Query(
+        True,
+        description="Nếu true sẽ lọc luôn sản phẩm thuộc danh mục con",
+    ),
+    is_active: Optional[bool] = Query(
+        True,
+        description="Lọc theo trạng thái hoạt động (mặc định true; truyền false để xem sản phẩm đã xóa mềm - yêu cầu Admin/Staff)",
+    ),
+    include_inactive: bool = Query(
+        False,
+        description="Nếu true sẽ trả về cả sản phẩm đang mở bán và đã tạm ẩn (yêu cầu Admin/Staff)",
+    ),
     search: Optional[str] = Query(None, description="Tìm kiếm theo tên sản phẩm"),
     skip: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=100),
+    current_user: Optional[User] = Depends(get_optional_current_user),
     db: Session = Depends(get_db),
 ):
-    return get_products(db=db, category=category, search=search, skip=skip, limit=limit)
+    effective_is_active: Optional[bool] = None if include_inactive else is_active
+    if effective_is_active is not True:
+        if not current_user:
+            raise UnauthorizedException(
+                message="Yêu cầu đăng nhập tài khoản Quản trị hoặc Nhân viên để xem sản phẩm đã ẩn.",
+                error_code="TOKEN_MISSING",
+            )
+        user_roles, _ = extract_roles_and_permissions(current_user)
+        if not any(role in user_roles for role in ("ROLE_ADMIN", "ROLE_STAFF")):
+            raise ForbiddenException(
+                message="Quyền bị từ chối. Chỉ Admin hoặc Nhân viên mới được xem sản phẩm đã ẩn.",
+                error_code="INSUFFICIENT_ROLE",
+            )
+
+    return get_products(
+        db=db,
+        category=category,
+        category_id=category_id,
+        category_ids=category_ids,
+        include_children=include_children,
+        is_active=effective_is_active,
+        search=search,
+        skip=skip,
+        limit=limit,
+    )
 
 
 @router.get(
@@ -126,6 +179,26 @@ def remove_product(
             error_code="PRODUCT_NOT_FOUND",
         )
     delete_product(db=db, product=product)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post(
+    "/{product_id}/restore",
+    response_model=ProductResponse,
+    summary="[Admin/Staff] Khôi phục sản phẩm đã xóa mềm (is_active = true)",
+    dependencies=[Depends(require_roles("ROLE_ADMIN", "ROLE_STAFF"))],
+)
+def restore_soft_deleted_product(
+    product_id: int,
+    db: Session = Depends(get_db),
+):
+    product = get_product_by_id(db=db, product_id=product_id)
+    if not product:
+        raise NotFoundException(
+            message=f"Không tìm thấy sản phẩm với ID {product_id}.",
+            error_code="PRODUCT_NOT_FOUND",
+        )
+    return restore_product(db=db, product=product)
 
 
 @router.delete(
@@ -146,3 +219,4 @@ def hard_remove_product(
             error_code="PRODUCT_NOT_FOUND",
         )
     hard_delete_product(db=db, product=product)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

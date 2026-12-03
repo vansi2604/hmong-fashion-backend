@@ -62,6 +62,15 @@ hmong_may_backend/
 │   ├── banners/
 │   ├── avatars/
 │   └── videos/products/
+├── docs/                      # Tài liệu kỹ thuật & API Specs cho Frontend/AI
+│   ├── README.md              # Bảng mục lục tổng quan & hướng dẫn Prompting cho AI
+│   ├── order_api.md           # Module Đơn Hàng (Orders & Payments)
+│   ├── auth_api.md            # Module Xác Thực & Phân Quyền (Auth & RBAC)
+│   ├── products_api.md        # Module Sản Phẩm & Phụ Kiện (Products)
+│   ├── rentals_api.md         # Module Cho Thuê Trang Phục (Rentals)
+│   ├── tailors_api.md         # Module May Đo Theo Yêu Cầu (Tailors)
+│   ├── media_api.md           # Module Quản Lý Media & Upload Tập Trung (Media)
+│   └── system_api.md          # Module Hệ Thống, Health Check & Bảng Mã Lỗi Toàn Cục
 ├── tests/                     # Unit test theo từng module
 │   ├── conftest.py
 │   └── test_health.py
@@ -77,11 +86,13 @@ hmong_may_backend/
 
 ## 🛠️ Cài đặt & Khởi chạy
 
-### 1. Đồng bộ thư viện
+### 1. Đồng bộ thư viện & Cấu hình môi trường
 ```bash
+# Đồng bộ thư viện bằng uv:
 uv sync
-# Hoặc dùng pip:
-pip install -r requirements.txt
+
+# Khởi tạo file biến môi trường từ mẫu:
+cp .env.example .env
 ```
 
 ### 2. Khởi chạy Server
@@ -91,6 +102,15 @@ uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 
 - **Swagger UI (Interactive API Docs):** [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs)
 - **Truy cập ảnh tĩnh:** [http://127.0.0.1:8000/uploads/{path}](http://127.0.0.1:8000/uploads/)
+- **Tài liệu API chi tiết cho Frontend / AI (Thư mục `docs/`):**
+  - [Tổng quan & Hướng dẫn Prompting AI](docs/README.md)
+  - [Đặc tả API Module Đơn hàng (Orders)](docs/order_api.md)
+  - [Đặc tả API Module Xác thực & Tài khoản (Auth & RBAC)](docs/auth_api.md)
+  - [Đặc tả API Module Sản phẩm & Phụ kiện (Products)](docs/products_api.md)
+  - [Đặc tả API Module Cho thuê trang phục (Rentals)](docs/rentals_api.md)
+  - [Đặc tả API Module May đo theo yêu cầu (Tailors)](docs/tailors_api.md)
+  - [Đặc tả API Module Media & Upload tập trung (Media)](docs/media_api.md)
+  - [Đặc tả API Module Hệ thống, Health Check & Bảng mã lỗi (System)](docs/system_api.md)
 
 ### 3. Chạy kiểm thử tự động
 ```bash

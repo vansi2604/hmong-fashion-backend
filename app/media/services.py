@@ -5,6 +5,7 @@ from typing import List, Optional
 from fastapi import UploadFile
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from app.core.config import settings
 from app.core.exceptions import (
     BadRequestException,
     InternalServerErrorException,
@@ -13,7 +14,7 @@ from app.core.exceptions import (
 from app.media.models import MediaFile
 from app.media.schemas import MediaFolder, MediaType, MediaUpdate
 
-STORAGE_ROOT = os.path.join(os.getcwd(), "uploads")
+STORAGE_ROOT = os.path.join(os.getcwd(), settings.upload_dir)
 
 # Danh sách tất cả các thư mục phân cấp chuẩn hóa
 ALL_STORAGE_FOLDERS = [
@@ -29,8 +30,8 @@ ALL_STORAGE_FOLDERS = [
 ALLOWED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".svg"}
 ALLOWED_VIDEO_EXTENSIONS = {".mp4", ".mov", ".webm", ".mkv"}
 
-MAX_IMAGE_SIZE = 15 * 1024 * 1024  # 15 MB
-MAX_VIDEO_SIZE = 100 * 1024 * 1024  # 100 MB
+MAX_IMAGE_SIZE = settings.max_image_size_mb * 1024 * 1024
+MAX_VIDEO_SIZE = settings.max_video_size_mb * 1024 * 1024
 
 
 def ensure_storage_hierarchy() -> str:

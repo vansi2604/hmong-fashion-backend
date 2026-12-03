@@ -5,6 +5,7 @@ from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
 
 from app.auth.models import User
+from app.core.config import settings
 from app.core.exceptions import (
     BadRequestException,
     ForbiddenException,
@@ -46,17 +47,18 @@ def acquire_rental_hold(
     product_id: int,
     start_date: date,
     end_date: date,
-    ttl_seconds: int = 300,
+    ttl_seconds: Optional[int] = None,
 ) -> bool:
     """Attempts to place a temporary Redis lock/hold for reserving a slot during checkout."""
     redis = get_redis()
     if not redis:
         return True  # Redis not available, fall back to DB checks
 
+    effective_ttl = ttl_seconds or settings.rental_hold_ttl_seconds
     lock_key = f"rental:hold:{product_id}:{start_date}:{end_date}"
     # SET NX with expiry
     try:
-        acquired = redis.set(lock_key, "locked", nx=True, ex=ttl_seconds)
+        acquired = redis.set(lock_key, "locked", nx=True, ex=effective_ttl)
         return bool(acquired)
     except Exception:
         return True
