@@ -64,7 +64,12 @@ export interface ProductResponse {
 // ==============================================================================
 
 export interface ProductQueryParams {
-  category?: string;           // Lọc theo danh mục
+  category?: string;           // Lọc theo slug, mã code hoặc ID danh mục
+  category_id?: number;        // Lọc theo ID danh mục
+  category_ids?: number[];     // Lọc thuộc một trong các ID danh mục
+  include_children?: boolean;  // Mặc định true: lọc luôn sản phẩm thuộc danh mục con
+  is_active?: boolean;         // Mặc định true; truyền false để xem sản phẩm đã xóa mềm (Admin/Staff)
+  include_inactive?: boolean;  // Nếu true trả về cả active & inactive (Admin/Staff)
   search?: string;             // Tìm kiếm theo tên sản phẩm
   skip?: number;               // Phân trang (mặc định: 0)
   limit?: number;              // Số lượng bản ghi (mặc định: 50, min: 1, max: 100)
@@ -107,16 +112,20 @@ export interface ProductUpdatePayload {
 | `GET` | `/api/v1/products/{product_id}` | Public | Xem chi tiết 1 sản phẩm (kèm giá bán, giá thuê và bộ ảnh) |
 | `POST` | `/api/v1/products/` | Admin / Staff | Tạo mới sản phẩm hoặc phụ kiện |
 | `PUT` | `/api/v1/products/{product_id}` | Admin / Staff | Cập nhật thông tin chi tiết sản phẩm |
-| `DELETE` | `/api/v1/products/{product_id}` | Admin / Staff | Xóa mềm sản phẩm (ẩn khỏi danh sách hiển thị) |
-| `DELETE` | `/api/v1/products/{product_id}/hard` | Chỉ Admin | Xóa vĩnh viễn sản phẩm khỏi Database |
+| `DELETE` | `/api/v1/products/{product_id}` | Admin / Staff | Xóa mềm sản phẩm (`is_active = false`, ẩn khỏi danh sách hiển thị) |
+| `POST` | `/api/v1/products/{product_id}/restore` | Admin / Staff | Khôi phục sản phẩm đã xóa mềm (`is_active = true`) |
+| `DELETE` | `/api/v1/products/{product_id}/hard` | Chỉ Admin | Xóa vĩnh viễn sản phẩm khỏi Database (trả 409 nếu có lịch thuê hoạt động) |
 
 ---
 
 ### 2.1. Lấy danh sách sản phẩm (`GET /api/v1/products/`)
 
-- **Xác thực:** Public (Không yêu cầu token).
+- **Xác thực:** Public khi xem sản phẩm đang mở bán (`is_active=true`). Bắt buộc Bearer Token `ROLE_ADMIN` hoặc `ROLE_STAFF` nếu truyền `is_active=false` hoặc `include_inactive=true` (trả `401 TOKEN_MISSING` hoặc `403 INSUFFICIENT_ROLE` nếu không đủ quyền).
 - **Query Parameters:**
-  - `category` (string, optional): Lọc theo danh mục (`TRADITIONAL`, `MODERN`, `ACCESSORIES`...).
+  - `category` (string, optional): Lọc theo slug, mã code hoặc ID danh mục (`TRADITIONAL`, `MODERN`, `ACCESSORIES`...).
+  - `category_id` / `category_ids` / `include_children`: Lọc theo danh mục N-N.
+  - `is_active` (boolean, default: `true`): Truyền `false` để xem các sản phẩm đã xóa mềm (`ROLE_ADMIN` / `ROLE_STAFF`).
+  - `include_inactive` (boolean, default: `false`): Truyền `true` để lấy cả đang mở bán và đã xóa mềm (`ROLE_ADMIN` / `ROLE_STAFF`).
   - `search` (string, optional): Tìm kiếm gần đúng theo tên sản phẩm.
   - `skip` (integer, default: 0): Vị trí bắt đầu.
   - `limit` (integer, default: 50, max: 100): Số lượng sản phẩm mỗi trang.
@@ -214,10 +223,20 @@ export interface ProductUpdatePayload {
 
 ---
 
-### 2.6. Xóa vĩnh viễn (`DELETE /api/v1/products/{product_id}/hard`)
+### 2.6. Khôi phục sản phẩm đã xóa mềm (`POST /api/v1/products/{product_id}/restore`)
+
+- **Xác thực:** Bắt buộc (`ROLE_ADMIN` hoặc `ROLE_STAFF`).
+- **Nghiệp vụ:** Chuyển `is_active = True` để sản phẩm mở bán trở lại.
+- **Phản hồi thành công (HTTP 200 OK):** Đối tượng `ProductResponse` đã khôi phục.
+- **Lỗi:** `404 Not Found` (`PRODUCT_NOT_FOUND`) nếu ID không tồn tại.
+
+---
+
+### 2.7. Xóa vĩnh viễn (`DELETE /api/v1/products/{product_id}/hard`)
 
 - **Xác thực:** Bắt buộc (`ROLE_ADMIN` - Chỉ Quản trị viên tối cao).
 - **Phản hồi:** `204 No Content`.
+- **Lỗi:** `409 Conflict` (`PRODUCT_HAS_ACTIVE_RENTALS`) nếu sản phẩm đang có lịch thuê ở trạng thái `PENDING`, `CONFIRMED`, `ACTIVE` hoặc `PICKED_UP`.
 
 ---
 
@@ -290,6 +309,18 @@ export const productService = {
     await axios.delete(`${API_BASE_URL}/products/${productId}`, {
       headers: { Authorization: `Bearer ${token}` },
     });
+  },
+
+  /**
+   * Khôi phục sản phẩm đã xóa mềm (Admin / Staff)
+   */
+  restoreProduct: async (productId: number, token: string): Promise<ProductResponse> => {
+    const res = await axios.post<ProductResponse>(
+      `${API_BASE_URL}/products/${productId}/restore`,
+      {},
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    return res.data;
   },
 };
 ```

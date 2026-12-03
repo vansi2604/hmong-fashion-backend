@@ -134,7 +134,36 @@ def _get_active_product_counts(db: Session, category_ids: List[int]) -> Dict[int
     return {cat_id: int(count) for cat_id, count in rows}
 
 
-def _to_category_response(category: ProductCategory, product_count: int = 0) -> ProductCategoryResponse:
+def _get_total_product_counts(db: Session, category_ids: List[int]) -> Dict[int, int]:
+    if not category_ids:
+        return {}
+    stmt = (
+        select(ProductCategoryLink.category_id, func.count(ProductCategoryLink.product_id))
+        .where(ProductCategoryLink.category_id.in_(category_ids))
+        .group_by(ProductCategoryLink.category_id)
+    )
+    rows = db.execute(stmt).all()
+    return {cat_id: int(count) for cat_id, count in rows}
+
+
+def _get_children_counts(db: Session, category_ids: List[int]) -> Dict[int, int]:
+    if not category_ids:
+        return {}
+    stmt = (
+        select(ProductCategory.parent_id, func.count(ProductCategory.id))
+        .where(ProductCategory.parent_id.in_(category_ids))
+        .group_by(ProductCategory.parent_id)
+    )
+    rows = db.execute(stmt).all()
+    return {parent_id: int(count) for parent_id, count in rows if parent_id is not None}
+
+
+def _to_category_response(
+    category: ProductCategory,
+    product_count: int = 0,
+    total_product_count: int = 0,
+    children_count: int = 0,
+) -> ProductCategoryResponse:
     return ProductCategoryResponse(
         id=category.id,
         name=category.name,
@@ -147,6 +176,8 @@ def _to_category_response(category: ProductCategory, product_count: int = 0) -> 
         display_order=category.display_order,
         is_active=category.is_active,
         product_count=product_count,
+        total_product_count=total_product_count,
+        children_count=children_count,
         created_at=category.created_at,
         updated_at=category.updated_at,
     )
@@ -160,7 +191,7 @@ def get_categories(
     skip: int = 0,
     limit: int = 100,
 ) -> List[ProductCategoryResponse]:
-    """Lấy danh sách danh mục kèm số lượng sản phẩm đang hoạt động."""
+    """Lấy danh sách danh mục kèm số lượng sản phẩm và danh mục con."""
     stmt = select(ProductCategory)
     if is_active is not None:
         stmt = stmt.where(ProductCategory.is_active == is_active)
@@ -181,8 +212,19 @@ def get_categories(
         .limit(limit)
     )
     categories = list(db.scalars(stmt).all())
-    counts = _get_active_product_counts(db, [c.id for c in categories])
-    return [_to_category_response(c, counts.get(c.id, 0)) for c in categories]
+    category_ids = [c.id for c in categories]
+    active_counts = _get_active_product_counts(db, category_ids)
+    total_counts = _get_total_product_counts(db, category_ids)
+    children_counts = _get_children_counts(db, category_ids)
+    return [
+        _to_category_response(
+            c,
+            product_count=active_counts.get(c.id, 0),
+            total_product_count=total_counts.get(c.id, 0),
+            children_count=children_counts.get(c.id, 0),
+        )
+        for c in categories
+    ]
 
 
 def get_category_tree(
@@ -214,8 +256,15 @@ def get_category_orm_by_slug(db: Session, slug: str) -> Optional[ProductCategory
 
 
 def get_category_detail_response(db: Session, category: ProductCategory) -> ProductCategoryResponse:
-    counts = _get_active_product_counts(db, [category.id])
-    return _to_category_response(category, counts.get(category.id, 0))
+    active_counts = _get_active_product_counts(db, [category.id])
+    total_counts = _get_total_product_counts(db, [category.id])
+    children_counts = _get_children_counts(db, [category.id])
+    return _to_category_response(
+        category,
+        product_count=active_counts.get(category.id, 0),
+        total_product_count=total_counts.get(category.id, 0),
+        children_count=children_counts.get(category.id, 0),
+    )
 
 
 def _ensure_parent_valid(
@@ -301,25 +350,28 @@ def update_category(
 ) -> ProductCategoryResponse:
     update_data = category_in.model_dump(exclude_unset=True)
 
-    if "slug" in update_data and update_data["slug"] is not None:
-        cleaned_slug = slugify_vi(update_data["slug"])
-        if not cleaned_slug:
-            raise BadRequestException(
-                message="Slug danh mục không hợp lệ.",
-                error_code="INVALID_CATEGORY_SLUG",
+    if "slug" in update_data:
+        if update_data["slug"] is None:
+            update_data.pop("slug")
+        else:
+            cleaned_slug = slugify_vi(update_data["slug"])
+            if not cleaned_slug:
+                raise BadRequestException(
+                    message="Slug danh mục không hợp lệ.",
+                    error_code="INVALID_CATEGORY_SLUG",
+                )
+            existing_slug = db.scalar(
+                select(ProductCategory).where(
+                    ProductCategory.slug == cleaned_slug,
+                    ProductCategory.id != category.id,
+                )
             )
-        existing_slug = db.scalar(
-            select(ProductCategory).where(
-                ProductCategory.slug == cleaned_slug,
-                ProductCategory.id != category.id,
-            )
-        )
-        if existing_slug:
-            raise ConflictException(
-                message=f"Slug danh mục '{cleaned_slug}' đã tồn tại.",
-                error_code="CATEGORY_SLUG_EXISTS",
-            )
-        update_data["slug"] = cleaned_slug
+            if existing_slug:
+                raise ConflictException(
+                    message=f"Slug danh mục '{cleaned_slug}' đã tồn tại.",
+                    error_code="CATEGORY_SLUG_EXISTS",
+                )
+            update_data["slug"] = cleaned_slug
 
     if "code" in update_data and update_data["code"] is not None:
         existing_code = db.scalar(
@@ -365,8 +417,26 @@ def update_category(
     return get_category_detail_response(db, category)
 
 
-def delete_category(db: Session, category: ProductCategory, force: bool = False) -> None:
-    """Xóa danh mục; mặc định bảo vệ nếu đang có sản phẩm hoặc danh mục con liên kết."""
+def soft_delete_category(db: Session, category: ProductCategory) -> ProductCategory:
+    """Xóa mềm danh mục (tạm ẩn khỏi storefront, giữ nguyên liên kết sản phẩm và danh mục con)."""
+    category.is_active = False
+    category.updated_at = datetime.now(UTC)
+    db.commit()
+    db.refresh(category)
+    return category
+
+
+def restore_category(db: Session, category: ProductCategory) -> ProductCategoryResponse:
+    """Khôi phục danh mục đã xóa mềm (đặt is_active = true)."""
+    category.is_active = True
+    category.updated_at = datetime.now(UTC)
+    db.commit()
+    db.refresh(category)
+    return get_category_detail_response(db, category)
+
+
+def hard_delete_category(db: Session, category: ProductCategory, force: bool = False) -> None:
+    """Xóa vĩnh viễn danh mục; mặc định bảo vệ nếu đang có sản phẩm hoặc danh mục con liên kết."""
     linked_product_ids = list(
         db.scalars(
             select(ProductCategoryLink.product_id).where(

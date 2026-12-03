@@ -254,8 +254,8 @@ def test_product_many_to_many_categories_flow(categories_client):
     assert res_multi.status_code == 200
     assert [p["id"] for p in res_multi.json()] == [prod_id]
 
-    # 3. Xóa danh mục đang gắn sản phẩm -> 409 CATEGORY_IN_USE
-    del_conflict = client.delete(f"/api/v1/categories/{ao_khoac_id}", headers=admin_headers)
+    # 3. Xóa cứng danh mục đang gắn sản phẩm -> 409 CATEGORY_IN_USE
+    del_conflict = client.delete(f"/api/v1/categories/{ao_khoac_id}/hard", headers=admin_headers)
     assert del_conflict.status_code == 409
     assert del_conflict.json()["error_code"] == "CATEGORY_IN_USE"
 
@@ -292,7 +292,7 @@ def test_product_many_to_many_categories_flow(categories_client):
 
     # 6. Force delete danh mục đang gắn -> gỡ liên kết, tự đôn danh mục còn lại làm chính và đồng bộ products.category
     del_force = client.delete(
-        f"/api/v1/categories/{ao_khoac_id}?force=true",
+        f"/api/v1/categories/{ao_khoac_id}/hard?force=true",
         headers=admin_headers,
     )
     assert del_force.status_code == 204
@@ -304,7 +304,7 @@ def test_product_many_to_many_categories_flow(categories_client):
 
     # Force delete nốt danh mục cuối cùng -> products.category trở về None (NULL)
     del_last_force = client.delete(
-        f"/api/v1/categories/{cach_tan_id}?force=true",
+        f"/api/v1/categories/{cach_tan_id}/hard?force=true",
         headers=admin_headers,
     )
     assert del_last_force.status_code == 204
@@ -536,3 +536,100 @@ def test_soft_deleted_products_listing_permissions_and_restore(categories_client
 
     public_after = client.get("/api/v1/products/")
     assert prod_id in [p["id"] for p in public_after.json()]
+
+
+def test_categories_soft_delete_restore_and_admin_only_hard_delete(categories_client):
+    client = categories_client["client"]
+    admin_headers = _auth(categories_client["admin_token"])
+    staff_headers = _auth(categories_client["staff_token"])
+    cust_headers = _auth(categories_client["customer_token"])
+
+    # Tạo danh mục cha và con để kiểm tra soft delete, restore, hard delete
+    parent_res = client.post(
+        "/api/v1/categories/",
+        headers=staff_headers,
+        json={"name": "Khăn choàng thổ cẩm", "code": "KHAN_CHOANG", "icon": "🧣"},
+    )
+    assert parent_res.status_code == 201
+    parent_id = parent_res.json()["id"]
+
+    child_res = client.post(
+        "/api/v1/categories/",
+        headers=staff_headers,
+        json={"name": "Khăn lanh nhuộm chàm", "parent_id": parent_id},
+    )
+    assert child_res.status_code == 201
+    child_id = child_res.json()["id"]
+
+    # Gắn 1 sản phẩm đang ẩn vào danh mục cha để kiểm tra total_product_count & children_count
+    prod_res = client.post(
+        "/api/v1/products/",
+        headers=staff_headers,
+        json={"name": "Khăn chàm test", "price": 350000, "category_ids": [parent_id]},
+    )
+    assert prod_res.status_code == 201
+    prod_id = prod_res.json()["id"]
+    assert client.delete(f"/api/v1/products/{prod_id}", headers=staff_headers).status_code == 204
+
+    parent_detail = client.get(f"/api/v1/categories/{parent_id}").json()
+    assert parent_detail["product_count"] == 0
+    assert parent_detail["total_product_count"] == 1
+    assert parent_detail["children_count"] == 1
+
+    # Staff thực hiện xóa mềm (DELETE /api/v1/categories/{id}) -> 204, không bị chặn bởi sản phẩm/con
+    soft_del = client.delete(f"/api/v1/categories/{parent_id}", headers=staff_headers)
+    assert soft_del.status_code == 204
+    assert soft_del.text == ""
+    assert "application/json" not in soft_del.headers.get("content-type", "")
+
+    # Public list không thấy danh mục đã xóa mềm
+    public_cats = client.get("/api/v1/categories/")
+    assert public_cats.status_code == 200
+    assert all(c["id"] != parent_id for c in public_cats.json())
+
+    # Khách vãng lai / khách hàng không được xem danh mục đã ẩn
+    assert client.get("/api/v1/categories/?is_active=false").status_code == 401
+    assert client.get("/api/v1/categories/?include_inactive=true").status_code == 401
+    assert client.get("/api/v1/categories/tree?include_inactive=true").status_code == 401
+    assert client.get("/api/v1/categories/?is_active=false", headers=cust_headers).status_code == 403
+
+    # Staff/Admin xem được danh sách đã xóa mềm & cây đầy đủ
+    inactive_cats = client.get("/api/v1/categories/?is_active=false", headers=staff_headers)
+    assert inactive_cats.status_code == 200
+    assert [c["id"] for c in inactive_cats.json()] == [parent_id]
+    assert inactive_cats.json()[0]["is_active"] is False
+
+    all_tree = client.get("/api/v1/categories/tree?include_inactive=true", headers=staff_headers)
+    assert all_tree.status_code == 200
+    parent_node = next(n for n in all_tree.json() if n["id"] == parent_id)
+    assert parent_node["is_active"] is False
+    assert [c["id"] for c in parent_node["children"]] == [child_id]
+
+    # Customer không được khôi phục -> 403
+    assert client.post(f"/api/v1/categories/{parent_id}/restore", headers=cust_headers).status_code == 403
+
+    # Staff khôi phục danh mục -> is_active = true
+    restore_res = client.post(f"/api/v1/categories/{parent_id}/restore", headers=staff_headers)
+    assert restore_res.status_code == 200
+    assert restore_res.json()["is_active"] is True
+    assert any(c["id"] == parent_id for c in client.get("/api/v1/categories/").json())
+
+    # Staff không được xóa hẳn (/hard) -> 403
+    staff_hard = client.delete(f"/api/v1/categories/{parent_id}/hard", headers=staff_headers)
+    assert staff_hard.status_code == 403
+
+    # Admin xóa hẳn khi chưa truyền force=true -> 409 CATEGORY_IN_USE
+    admin_hard_conflict = client.delete(f"/api/v1/categories/{parent_id}/hard", headers=admin_headers)
+    assert admin_hard_conflict.status_code == 409
+    assert admin_hard_conflict.json()["error_code"] == "CATEGORY_IN_USE"
+
+    # Admin xóa hẳn với force=true -> 204 và danh mục con được đặt parent_id = None
+    admin_hard_force = client.delete(f"/api/v1/categories/{parent_id}/hard?force=true", headers=admin_headers)
+    assert admin_hard_force.status_code == 204
+    assert admin_hard_force.text == ""
+    assert "application/json" not in admin_hard_force.headers.get("content-type", "")
+    assert client.get(f"/api/v1/categories/{parent_id}").status_code == 404
+
+    child_after = client.get(f"/api/v1/categories/{child_id}")
+    assert child_after.status_code == 200
+    assert child_after.json()["parent_id"] is None

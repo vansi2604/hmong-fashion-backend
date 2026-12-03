@@ -54,6 +54,18 @@ export type PaymentStatus =
 // 2. DATA MODELS VÀ REQUEST PAYLOADS
 // ==============================================================================
 
+/** Chi tiết từng sản phẩm thuộc đơn hàng mua sắm (`order_items`) */
+export interface OrderItemResponse {
+  id: number;
+  product_id: number | null;
+  product_name: string;
+  product_slug: string | null;
+  size: string | null;
+  quantity: number;
+  unit_price: number;
+  subtotal: number;
+}
+
 /** Thực thể chi tiết đơn hàng trả về từ Backend */
 export interface OrderResponse {
   id: number;
@@ -69,6 +81,7 @@ export interface OrderResponse {
   status: OrderStatus;        // PENDING | CONFIRMED | PROCESSING | SHIPPED | COMPLETED | CANCELLED
   notes: string | null;       // Ghi chú đơn hàng (nếu có)
   created_at: string;         // ISO 8601 string (vd: "2026-11-13T07:20:00Z")
+  items: OrderItemResponse[]; // Danh sách sản phẩm (khi tạo qua POST /api/v1/cart/checkout; [] với đơn cũ)
 }
 
 /** Payload tạo mới đơn hàng (POST /api/v1/orders/) */
@@ -211,9 +224,12 @@ stateDiagram-v2
   "payment_status": "PENDING",
   "status": "PENDING",
   "notes": "Giao hàng vào giờ hành chính",
-  "created_at": "2026-11-13T07:25:30.123456"
+  "created_at": "2026-11-13T07:25:30.123456",
+  "items": []
 }
 ```
+
+> **Ghi chú:** Để đặt hàng trực tiếp từ giỏ hàng lưu trong DB (tự động tính `total_amount`, trừ `stock` sản phẩm và lưu chi tiết vào `order_items`), sử dụng `POST /api/v1/cart/checkout` (xem [cart_api.md](cart_api.md)).
 
 #### Các lỗi thường gặp (Error Responses):
 - **400 Bad Request** (`MISSING_CONTACT_INFO`): Khi khách vãng lai (hoặc user chưa có profile) không điền đủ họ tên, SĐT hoặc địa chỉ.

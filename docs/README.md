@@ -12,6 +12,7 @@ Hệ thống Backend được kiến trúc theo dạng **Feature-based (Module h
 | Module | Tên Tài Liệu Đặc Tả | Mô tả chức năng chính | Trạng thái |
 | :--- | :--- | :--- | :---: |
 | **Orders** | [order_api.md](order_api.md) | Đặt hàng (mua/thuê/may đo), thanh toán COD/VNPay, tra cứu công khai `HMOOB-...`, hủy đơn | ✅ Hoàn thành |
+| **Cart** | [cart_api.md](cart_api.md) · [FE_CART_REQUIREMENTS.md](FE_CART_REQUIREMENTS.md) | Giỏ hàng lưu DB (`carts`, `cart_items`), hỗ trợ user & `X-Cart-Token`, gộp giỏ, checkout `order_items` & thiết kế UI/UX | ✅ Hoàn thành |
 | **Auth** | [auth_api.md](auth_api.md) | Đăng ký, đăng nhập, JWT Token (Access & Refresh), hồ sơ cá nhân `/me`, đổi mật khẩu, phân quyền RBAC | ✅ Hoàn thành |
 | **Products** | [products_api.md](products_api.md) | Danh mục sản phẩm, bộ sưu tập ảnh, giá bán lẻ, giá thuê/ngày, tìm kiếm & lọc, Admin CRUD | ✅ Hoàn thành |
 | **Rentals** | [rentals_api.md](rentals_api.md) | Cho thuê trang phục, kiểm tra trùng lịch, cơ chế giữ chỗ tạm thời bằng Redis Lock, quản lý tiền cọc | ✅ Hoàn thành |
@@ -95,3 +96,6 @@ Mọi phản hồi lỗi (HTTP status `400`, `401`, `403`, `404`, `409`, `422`, 
 
 ### 🟢 Prompt 4: Viết tính năng May đo theo yêu cầu
 > *"Dưới đây là tài liệu API module May đo (Tailors) và Media (Media). Hãy viết Form cho khách hàng chọn mẫu thiết kế, upload ảnh mẫu tùy chọn, nhập số đo chiều cao/cân nặng/3 vòng và gửi yêu cầu may đo lên hệ thống. [Dán nội dung docs/tailors_api.md và docs/media_api.md vào]"*
+
+### 🟢 Prompt 5: Viết tính năng Giỏ hàng & Thanh toán từ giỏ
+> *"Dưới đây là tài liệu API và thiết kế Frontend module Giỏ hàng (Cart). Hãy xây dựng CartContext đồng bộ giỏ hàng lưu DB cho cả khách vãng lai (`X-Cart-Token`) và khách đã đăng nhập (`Bearer Token`), tự động gộp giỏ qua `/cart/merge` khi đăng nhập, hiển thị cảnh báo tồn kho thời gian thực và hoàn thiện trang `/cart` cho phép chọn sản phẩm thanh toán. [Dán nội dung docs/cart_api.md và docs/FE_CART_REQUIREMENTS.md vào]"*

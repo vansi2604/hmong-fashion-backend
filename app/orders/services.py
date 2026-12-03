@@ -27,6 +27,52 @@ VALID_ORDER_STATUSES = {"PENDING", "CONFIRMED", "PROCESSING", "SHIPPED", "COMPLE
 VALID_PAYMENT_STATUSES = {"PENDING", "PAID", "FAILED", "REFUNDED"}
 
 
+def validate_payment_method(payment_method: str) -> str:
+    """Chuẩn hóa và kiểm tra phương thức thanh toán hợp lệ."""
+    payment_method_upper = payment_method.upper()
+    if payment_method_upper not in VALID_PAYMENT_METHODS:
+        raise BadRequestException(
+            message=f"Phương thức thanh toán '{payment_method}' không hợp lệ. Cho phép: {', '.join(sorted(VALID_PAYMENT_METHODS))}",
+            error_code="INVALID_PAYMENT_METHOD",
+        )
+    return payment_method_upper
+
+
+def resolve_order_contact_info(
+    db: Session,
+    user_id: Optional[int],
+    customer_name: Optional[str],
+    customer_phone: Optional[str],
+    shipping_address: Optional[str],
+) -> tuple[str, str, str]:
+    """Lấy thông tin người nhận từ payload hoặc hồ sơ tài khoản, báo lỗi nếu thiếu."""
+    resolved_name = customer_name
+    resolved_phone = customer_phone
+    resolved_address = shipping_address
+
+    if user_id:
+        user = db.get(User, user_id)
+        if user:
+            if not resolved_name:
+                resolved_name = (
+                    user.profile.full_name
+                    if user.profile and user.profile.full_name
+                    else user.username
+                )
+            if not resolved_phone:
+                resolved_phone = user.phone
+            if not resolved_address and user.profile:
+                resolved_address = user.profile.address
+
+    if not resolved_name or not resolved_phone or not resolved_address:
+        raise BadRequestException(
+            message="Vui lòng cung cấp đầy đủ họ tên (customer_name), số điện thoại (customer_phone) và địa chỉ nhận hàng (shipping_address) để chúng tôi liên hệ giao hàng.",
+            error_code="MISSING_CONTACT_INFO",
+        )
+
+    return resolved_name, resolved_phone, resolved_address
+
+
 def create_order(
     db: Session,
     order_in: OrderCreate,
@@ -40,33 +86,14 @@ def create_order(
             error_code="INVALID_ORDER_TYPE",
         )
 
-    payment_method_upper = order_in.payment_method.upper()
-    if payment_method_upper not in VALID_PAYMENT_METHODS:
-        raise BadRequestException(
-            message=f"Phương thức thanh toán '{order_in.payment_method}' không hợp lệ. Cho phép: {', '.join(sorted(VALID_PAYMENT_METHODS))}",
-            error_code="INVALID_PAYMENT_METHOD",
-        )
-
-    customer_name = order_in.customer_name
-    customer_phone = order_in.customer_phone
-    shipping_address = order_in.shipping_address
-
-    if user_id:
-        user = db.get(User, user_id)
-        if user:
-            if not customer_name:
-                customer_name = (user.profile.full_name if user.profile and user.profile.full_name else user.username)
-            if not customer_phone:
-                customer_phone = user.phone
-            if not shipping_address and user.profile:
-                shipping_address = user.profile.address
-
-    # Bắt buộc phải có đủ 3 thông tin để nhân viên liên lạc giao hàng
-    if not customer_name or not customer_phone or not shipping_address:
-        raise BadRequestException(
-            message="Vui lòng cung cấp đầy đủ họ tên (customer_name), số điện thoại (customer_phone) và địa chỉ nhận hàng (shipping_address) để chúng tôi liên hệ giao hàng.",
-            error_code="MISSING_CONTACT_INFO",
-        )
+    payment_method_upper = validate_payment_method(order_in.payment_method)
+    customer_name, customer_phone, shipping_address = resolve_order_contact_info(
+        db=db,
+        user_id=user_id,
+        customer_name=order_in.customer_name,
+        customer_phone=order_in.customer_phone,
+        shipping_address=order_in.shipping_address,
+    )
 
     order = Order(
         user_id=user_id,

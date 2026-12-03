@@ -441,7 +441,8 @@ export default apiClient;
 Khi xây dựng giao diện người dùng, FE cần dựa vào `user.roles` lấy từ API `GET /api/v1/auth/me`:
 
 1. **Khách hàng (Client Customer App):**
-   - Các trang giỏ hàng, thông tin cá nhân `/profile`, lịch sử đơn hàng `/orders`: Yêu cầu đã đăng nhập (bất kể role nào).
+   - Trang giỏ hàng `/cart`: Hỗ trợ cả khách vãng lai (định danh bằng header `X-Cart-Token` lưu trong `localStorage`) lẫn tài khoản đã đăng nhập (tự động gộp giỏ hàng tạm qua `POST /api/v1/cart/merge` ngay sau khi đăng nhập/đăng ký thành công; xem chi tiết tại [FE_CART_REQUIREMENTS.md](FE_CART_REQUIREMENTS.md)).
+   - Các trang thông tin cá nhân `/profile`, lịch sử đơn hàng `/orders`: Yêu cầu đã đăng nhập (bất kể role nào).
 2. **Trang Quản trị viên & Nhân viên (`/admin/*`):**
    - Chỉ cho phép truy cập nếu `user.roles.includes('ROLE_ADMIN')` hoặc `user.roles.includes('ROLE_STAFF')`.
    - Nếu là tài khoản `ROLE_CUSTOMER` cố tình truy cập: Điều hướng về trang chủ `/` kèm Toast cảnh báo *"Bạn không có quyền truy cập trang quản trị."*

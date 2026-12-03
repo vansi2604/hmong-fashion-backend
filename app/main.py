@@ -8,11 +8,13 @@ from app.core.config import settings
 from app.core.database import Base, engine, init_db
 from app.core.exceptions import register_exception_handlers
 import app.auth.models  # Register auth models into Base.metadata
+import app.cart.models  # Register carts & cart_items into Base.metadata
 import app.categories.models  # Register product_categories & links into Base.metadata
 import app.settings.models  # Register site_settings model into Base.metadata
 
 # Feature-based routers
 from app.auth import admin_router, auth_router
+from app.cart.router import router as cart_router
 from app.categories.router import router as categories_router
 from app.media.services import ensure_storage_hierarchy
 from app.media.router import router as media_router
@@ -67,6 +69,7 @@ def create_app() -> FastAPI:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["X-Cart-Token"],
     )
 
     # Đăng ký thư mục phục vụ static file cho media upload
@@ -83,6 +86,7 @@ def create_app() -> FastAPI:
     application.include_router(rentals_router, prefix=settings.api_v1_prefix)
     application.include_router(tailors_router, prefix=settings.api_v1_prefix)
     application.include_router(orders_router, prefix=settings.api_v1_prefix)
+    application.include_router(cart_router, prefix=settings.api_v1_prefix)
     application.include_router(public_settings_router, prefix=settings.api_v1_prefix)
     application.include_router(settings_router, prefix=settings.api_v1_prefix)
 
@@ -92,7 +96,7 @@ def create_app() -> FastAPI:
             "message": f"Welcome to {settings.app_name}",
             "version": "0.1.0",
             "docs": "/docs",
-            "modules": ["auth", "admin", "media", "categories", "products", "rentals", "tailors", "orders", "site-settings"],
+            "modules": ["auth", "admin", "media", "categories", "products", "rentals", "tailors", "orders", "cart", "site-settings"],
         }
 
     @application.get("/health", tags=["Health"])

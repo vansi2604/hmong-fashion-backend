@@ -1,6 +1,19 @@
 from datetime import datetime
-from typing import Optional
+from typing import List, Optional
 from pydantic import BaseModel, ConfigDict, Field
+
+
+class OrderItemResponse(BaseModel):
+    id: int
+    product_id: Optional[int] = None
+    product_name: str
+    product_slug: Optional[str] = None
+    size: Optional[str] = None
+    quantity: int
+    unit_price: float
+    subtotal: float
+
+    model_config = ConfigDict(from_attributes=True)
 
 
 class OrderCreate(BaseModel):
@@ -32,5 +45,6 @@ class OrderResponse(BaseModel):
     status: str
     notes: Optional[str] = None
     created_at: datetime
+    items: List[OrderItemResponse] = []
 
     model_config = ConfigDict(from_attributes=True)

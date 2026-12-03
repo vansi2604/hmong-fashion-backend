@@ -113,6 +113,8 @@ class ProductCategoryResponse(BaseModel):
     display_order: int
     is_active: bool
     product_count: int = 0
+    total_product_count: int = 0
+    children_count: int = 0
     created_at: datetime
     updated_at: Optional[datetime] = None
 
