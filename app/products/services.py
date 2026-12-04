@@ -3,7 +3,11 @@ from typing import List, Optional
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, selectinload
 from app.categories.models import ProductCategory, ProductCategoryLink
-from app.categories.services import category_cache_value, collect_category_and_descendant_ids
+from app.categories.services import (
+    category_cache_value,
+    collect_category_and_descendant_ids,
+    is_system_category,
+)
 from app.core.exceptions import BadRequestException, ConflictException, NotFoundException
 from app.media.models import MediaFile
 from app.products.models import Product, ProductImage
@@ -75,7 +79,10 @@ def _sync_product_categories(
                 )
             primary_id = primary_category_id
         else:
-            primary_id = unique_ids[0]
+            primary_id = next(
+                (cid for cid in unique_ids if not is_system_category(cat_map[cid])),
+                unique_ids[0],
+            )
 
         product.category_links.clear()
         db.flush()
@@ -141,6 +148,37 @@ def _sync_product_categories(
         product.category = None
 
 
+def _validate_product_service_pricing(db: Session, product: Product) -> None:
+    """Kiểm tra tính nhất quán giữa danh mục hình thức dịch vụ và giá bán/thuê."""
+    db.flush()
+    db.refresh(product, attribute_names=["category_links"])
+    for link in product.category_links:
+        if link.category is None:
+            link.category = db.get(ProductCategory, link.category_id)
+
+    codes = product.service_type_codes()
+    if "FOR_SALE" in codes and "FOR_RENT" in codes:
+        raise BadRequestException(
+            message="Không thể gắn đồng thời 'Sản phẩm bán sẵn' (FOR_SALE) và 'Trang phục cho thuê' (FOR_RENT). Sản phẩm cho thuê (FOR_RENT) mặc định đã hỗ trợ mua đứt.",
+            error_code="CONFLICTING_SERVICE_CATEGORIES",
+        )
+    if "FOR_RENT" in codes and float(product.rental_price_per_day or 0) <= 0:
+        raise BadRequestException(
+            message="Sản phẩm thuộc danh mục cho thuê (FOR_RENT) phải có giá thuê/ngày lớn hơn 0.",
+            error_code="RENTAL_PRICE_REQUIRED",
+        )
+    if "FOR_SALE" in codes and float(product.price or 0) <= 0:
+        raise BadRequestException(
+            message="Sản phẩm thuộc danh mục bán sẵn (FOR_SALE) phải có giá bán lớn hơn 0.",
+            error_code="SALE_PRICE_REQUIRED",
+        )
+    if "CUSTOM_TAILOR" in codes and float(product.price or 0) <= 0:
+        raise BadRequestException(
+            message="Sản phẩm thuộc danh mục may đo theo yêu cầu (CUSTOM_TAILOR) phải có giá trang phục lớn hơn 0.",
+            error_code="TAILOR_PRICE_REQUIRED",
+        )
+
+
 def slugify(text: str) -> str:
     """Tạo slug đơn giản từ tên sản phẩm."""
     text = text.lower().strip()
@@ -190,6 +228,7 @@ def create_product(db: Session, product_in: ProductCreate) -> Product:
         primary_category_id=product_in.primary_category_id,
         legacy_category=product_in.category,
     )
+    _validate_product_service_pricing(db, product)
 
     # 3. Thêm các ảnh phụ nếu có
     if product_in.image_media_ids:
@@ -311,6 +350,7 @@ def update_product(db: Session, product: Product, product_in: ProductUpdate) -> 
             legacy_category=new_legacy_cat if has_legacy_cat else None,
             clear_legacy=(has_legacy_cat and new_legacy_cat is None and not has_cat_ids and not has_primary_cat_id),
         )
+    _validate_product_service_pricing(db, product)
 
     db.commit()
     return get_product_by_id(db, product.id)  # type: ignore[return-value]

@@ -19,6 +19,37 @@ from app.core.exceptions import (
     NotFoundException,
 )
 
+SYSTEM_SERVICE_PARENT_CODE = "SERVICE_TYPE"
+SERVICE_TYPE_CODES = ("FOR_SALE", "FOR_RENT", "CUSTOM_TAILOR")
+SYSTEM_CATEGORY_CODES = {SYSTEM_SERVICE_PARENT_CODE, *SERVICE_TYPE_CODES}
+
+SYSTEM_SERVICE_CATEGORIES = [
+    {
+        "name": "Sản phẩm bán sẵn",
+        "slug": "san-pham-ban-san",
+        "code": "FOR_SALE",
+        "icon": "🛍️",
+        "description": "Sản phẩm bán lẻ có sẵn trong kho (không áp dụng cho thuê)",
+        "display_order": 101,
+    },
+    {
+        "name": "Trang phục cho thuê",
+        "slug": "trang-phuc-cho-thue",
+        "code": "FOR_RENT",
+        "icon": "👘",
+        "description": "Trang phục cho thuê theo ngày (vẫn có thể thêm giỏ hàng mua đứt nếu còn hàng)",
+        "display_order": 102,
+    },
+    {
+        "name": "May đo theo yêu cầu",
+        "slug": "may-do-theo-yeu-cau",
+        "code": "CUSTOM_TAILOR",
+        "icon": "✂️",
+        "description": "Mẫu thiết kế nhận may đo theo số đo riêng, thanh toán trước và giao sau khi hoàn thành",
+        "display_order": 103,
+    },
+]
+
 DEFAULT_CATEGORIES = [
     {
         "name": "Truyền thống H'Mông",
@@ -158,6 +189,13 @@ def _get_children_counts(db: Session, category_ids: List[int]) -> Dict[int, int]
     return {parent_id: int(count) for parent_id, count in rows if parent_id is not None}
 
 
+def is_system_category(category: ProductCategory) -> bool:
+    """Kiểm tra danh mục có thuộc nhóm danh mục hệ thống được bảo vệ hay không."""
+    if getattr(category, "is_system", False):
+        return True
+    return bool(category.code and category.code.upper() in SYSTEM_CATEGORY_CODES)
+
+
 def _to_category_response(
     category: ProductCategory,
     product_count: int = 0,
@@ -175,6 +213,7 @@ def _to_category_response(
         parent_id=category.parent_id,
         display_order=category.display_order,
         is_active=category.is_active,
+        is_system=is_system_category(category),
         product_count=product_count,
         total_product_count=total_product_count,
         children_count=children_count,
@@ -300,6 +339,12 @@ def _ensure_parent_valid(
 
 
 def create_category(db: Session, category_in: ProductCategoryCreate) -> ProductCategoryResponse:
+    if category_in.code and category_in.code.upper() in SYSTEM_CATEGORY_CODES:
+        raise BadRequestException(
+            message=f"Mã danh mục '{category_in.code}' thuộc danh mục hệ thống được bảo vệ, không thể tạo thủ công.",
+            error_code="SYSTEM_CATEGORY_CODE_RESERVED",
+        )
+
     slug = slugify_vi(category_in.slug or category_in.name)
     if not slug:
         raise BadRequestException(
@@ -349,6 +394,35 @@ def update_category(
     category_in: ProductCategoryUpdate,
 ) -> ProductCategoryResponse:
     update_data = category_in.model_dump(exclude_unset=True)
+    protected = is_system_category(category)
+
+    if protected:
+        if "code" in update_data:
+            incoming_code = (update_data["code"] or "").strip().upper()
+            current_code = (category.code or "").strip().upper()
+            if incoming_code != current_code:
+                raise BadRequestException(
+                    message="Không thể thay đổi hoặc xóa mã code của danh mục hệ thống.",
+                    error_code="SYSTEM_CATEGORY_IMMUTABLE",
+                )
+        if "slug" in update_data and update_data["slug"] is not None:
+            cleaned_incoming_slug = slugify_vi(update_data["slug"])
+            if cleaned_incoming_slug != category.slug:
+                raise BadRequestException(
+                    message="Không thể thay đổi slug của danh mục hệ thống.",
+                    error_code="SYSTEM_CATEGORY_IMMUTABLE",
+                )
+        if "is_active" in update_data and update_data["is_active"] is False:
+            raise BadRequestException(
+                message="Không thể tắt kích hoạt danh mục hệ thống.",
+                error_code="SYSTEM_CATEGORY_PROTECTED",
+            )
+    elif "code" in update_data and update_data["code"]:
+        if update_data["code"].upper() in SYSTEM_CATEGORY_CODES:
+            raise BadRequestException(
+                message=f"Mã danh mục '{update_data['code']}' thuộc danh mục hệ thống được bảo vệ.",
+                error_code="SYSTEM_CATEGORY_CODE_RESERVED",
+            )
 
     if "slug" in update_data:
         if update_data["slug"] is None:
@@ -419,6 +493,11 @@ def update_category(
 
 def soft_delete_category(db: Session, category: ProductCategory) -> ProductCategory:
     """Xóa mềm danh mục (tạm ẩn khỏi storefront, giữ nguyên liên kết sản phẩm và danh mục con)."""
+    if is_system_category(category):
+        raise BadRequestException(
+            message=f"Không thể xóa hoặc ẩn danh mục hệ thống '{category.name}'.",
+            error_code="SYSTEM_CATEGORY_PROTECTED",
+        )
     category.is_active = False
     category.updated_at = datetime.now(UTC)
     db.commit()
@@ -437,6 +516,11 @@ def restore_category(db: Session, category: ProductCategory) -> ProductCategoryR
 
 def hard_delete_category(db: Session, category: ProductCategory, force: bool = False) -> None:
     """Xóa vĩnh viễn danh mục; mặc định bảo vệ nếu đang có sản phẩm hoặc danh mục con liên kết."""
+    if is_system_category(category):
+        raise BadRequestException(
+            message=f"Không thể xóa vĩnh viễn danh mục hệ thống '{category.name}'.",
+            error_code="SYSTEM_CATEGORY_PROTECTED",
+        )
     linked_product_ids = list(
         db.scalars(
             select(ProductCategoryLink.product_id).where(
@@ -490,6 +574,89 @@ def collect_category_and_descendant_ids(db: Session, root_category_id: int) -> L
     return result
 
 
+def ensure_system_categories(db: Session) -> None:
+    """Đảm bảo các danh mục hệ thống (SERVICE_TYPE, FOR_SALE, FOR_RENT, CUSTOM_TAILOR) luôn tồn tại."""
+    now = datetime.now(UTC)
+    changed = False
+
+    parent = db.scalar(
+        select(ProductCategory).where(
+            or_(
+                ProductCategory.code == SYSTEM_SERVICE_PARENT_CODE,
+                ProductCategory.slug == "hinh-thuc-dich-vu",
+            )
+        )
+    )
+    if parent is None:
+        parent = ProductCategory(
+            name="Hình thức dịch vụ",
+            slug="hinh-thuc-dich-vu",
+            code=SYSTEM_SERVICE_PARENT_CODE,
+            icon="🏷️",
+            description="Phân loại hình thức cung cấp sản phẩm (Bán sẵn, Cho thuê, May đo)",
+            display_order=100,
+            is_active=True,
+            is_system=True,
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(parent)
+        db.flush()
+        changed = True
+    else:
+        if not parent.is_system or not parent.is_active or parent.code != SYSTEM_SERVICE_PARENT_CODE:
+            parent.is_system = True
+            parent.is_active = True
+            parent.code = SYSTEM_SERVICE_PARENT_CODE
+            parent.updated_at = now
+            changed = True
+
+    for item in SYSTEM_SERVICE_CATEGORIES:
+        cat = db.scalar(
+            select(ProductCategory).where(
+                or_(
+                    ProductCategory.code == item["code"],
+                    ProductCategory.slug == item["slug"],
+                )
+            )
+        )
+        if cat is None:
+            db.add(
+                ProductCategory(
+                    name=item["name"],
+                    slug=item["slug"],
+                    code=item["code"],
+                    icon=item["icon"],
+                    description=item["description"],
+                    parent_id=parent.id,
+                    display_order=item["display_order"],
+                    is_active=True,
+                    is_system=True,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            changed = True
+        else:
+            needs_sync = (
+                not cat.is_system
+                or not cat.is_active
+                or cat.code != item["code"]
+                or cat.parent_id is None
+            )
+            if needs_sync:
+                cat.is_system = True
+                cat.is_active = True
+                cat.code = item["code"]
+                if cat.parent_id is None:
+                    cat.parent_id = parent.id
+                cat.updated_at = now
+                changed = True
+
+    if changed:
+        db.commit()
+
+
 def seed_default_categories_and_backfill(db: Session) -> None:
     """Seed danh mục mặc định nếu bảng rỗng và tự động map sản phẩm cũ sang bảng N-N."""
     existing_count = db.scalar(select(func.count(ProductCategory.id))) or 0
@@ -505,11 +672,14 @@ def seed_default_categories_and_backfill(db: Session) -> None:
                     description=item["description"],
                     display_order=item.get("display_order", idx),
                     is_active=True,
+                    is_system=False,
                     created_at=now,
                     updated_at=now,
                 )
             )
         db.commit()
+
+    ensure_system_categories(db)
 
     # Backfill các sản phẩm chưa có bản ghi trong product_category_links
     from app.products.models import Product

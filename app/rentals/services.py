@@ -1,13 +1,15 @@
 import uuid
 from datetime import date, datetime
 from typing import List, Optional
-from sqlalchemy import and_, select
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, func, select
+from sqlalchemy.orm import Session, selectinload
 
 from app.auth.models import User
+from app.categories.models import ProductCategoryLink
 from app.core.config import settings
 from app.core.exceptions import (
     BadRequestException,
+    ConflictException,
     ForbiddenException,
     NotFoundException,
 )
@@ -15,6 +17,26 @@ from app.core.redis import get_redis
 from app.products.models import Product
 from app.rentals.models import RentalBooking
 from app.rentals.schemas import RentalBookingCreate, RentalBookingUpdateStatus
+
+
+def get_rentable_product(db: Session, product_id: int) -> Product:
+    """Nạp sản phẩm kèm danh mục và xác thực có hỗ trợ cho thuê (FOR_RENT + giá thuê > 0)."""
+    product = db.scalar(
+        select(Product)
+        .options(selectinload(Product.category_links).selectinload(ProductCategoryLink.category))
+        .where(Product.id == product_id)
+    )
+    if not product:
+        raise NotFoundException(
+            message=f"Không tìm thấy sản phẩm thuê với ID {product_id}.",
+            error_code="PRODUCT_NOT_FOUND",
+        )
+    if not product.is_active or not product.is_for_rent:
+        raise BadRequestException(
+            message=f"Sản phẩm '{product.name}' hiện không thuộc danh mục cho thuê hoặc không khả dụng cho dịch vụ thuê trang phục.",
+            error_code="PRODUCT_NOT_FOR_RENT",
+        )
+    return product
 
 
 def generate_rental_code() -> str:
@@ -29,18 +51,27 @@ def check_rental_overlap(
     product_id: int,
     start_date: date,
     end_date: date,
+    exclude_booking_id: Optional[int] = None,
 ) -> bool:
-    """Checks if there is an existing confirmed booking overlapping the given dates."""
-    stmt = select(RentalBooking).where(
-        and_(
-            RentalBooking.product_id == product_id,
-            RentalBooking.status.in_(["PENDING", "CONFIRMED", "ACTIVE"]),
-            RentalBooking.start_date <= end_date,
-            RentalBooking.end_date >= start_date,
-        )
+    """Checks if overlapping active/confirmed/pending bookings exhaust available stock."""
+    product = db.get(Product, product_id)
+    if not product:
+        return True
+    capacity = max(0, int(product.stock or 0))
+    if capacity <= 0:
+        return True
+    conditions = [
+        RentalBooking.product_id == product_id,
+        RentalBooking.status.in_(["PENDING", "CONFIRMED", "ACTIVE"]),
+        RentalBooking.start_date <= end_date,
+        RentalBooking.end_date >= start_date,
+    ]
+    if exclude_booking_id is not None:
+        conditions.append(RentalBooking.id != exclude_booking_id)
+    overlapping_count = int(
+        db.scalar(select(func.count(RentalBooking.id)).where(and_(*conditions))) or 0
     )
-    conflicting = db.execute(stmt).first()
-    return conflicting is not None
+    return overlapping_count >= capacity
 
 
 def acquire_rental_hold(
@@ -80,19 +111,9 @@ def create_rental_booking(
     booking_in: RentalBookingCreate,
     user_id: Optional[int] = None,
 ) -> RentalBooking:
-    """Tạo đơn thuê trang phục mới (kèm xác thực sản phẩm tồn tại và thông tin người thuê)."""
-    # 1. Kiểm tra sản phẩm tồn tại & hỗ trợ cho thuê
-    product = db.get(Product, booking_in.product_id)
-    if not product:
-        raise NotFoundException(
-            message=f"Không tìm thấy sản phẩm thuê với ID {booking_in.product_id}.",
-            error_code="PRODUCT_NOT_FOUND",
-        )
-    if not product.is_active or product.rental_price_per_day <= 0:
-        raise BadRequestException(
-            message=f"Sản phẩm '{product.name}' hiện không khả dụng cho dịch vụ thuê trang phục.",
-            error_code="PRODUCT_NOT_FOR_RENT",
-        )
+    """Tạo đơn thuê trang phục mới (kèm xác thực sản phẩm thuộc danh mục cho thuê)."""
+    # 1. Kiểm tra sản phẩm tồn tại & thuộc danh mục FOR_RENT
+    product = get_rentable_product(db, booking_in.product_id)
 
     # 2. Xử lý thông tin người đặt
     customer_name = booking_in.customer_name
@@ -194,6 +215,24 @@ def update_rental_booking(
                 message=f"Trạng thái '{update_in.status}' không hợp lệ. Cho phép: {', '.join(sorted(VALID_RENTAL_STATUSES))}",
                 error_code="INVALID_STATUS",
             )
+        if upper_st in {"CONFIRMED", "ACTIVE"} and booking.status not in {"CONFIRMED", "ACTIVE"}:
+            product = get_rentable_product(db, booking.product_id)
+            if int(product.stock or 0) <= 0:
+                raise ConflictException(
+                    message="Sản phẩm hiện đã hết hàng trong kho (có thể đã được mua đứt), không thể xác nhận lịch thuê.",
+                    error_code="RENTAL_OUT_OF_STOCK",
+                )
+            if check_rental_overlap(
+                db,
+                booking.product_id,
+                booking.start_date,
+                booking.end_date,
+                exclude_booking_id=booking.id,
+            ):
+                raise ConflictException(
+                    message="Khoảng ngày này đã hết số lượng trang phục khả dụng để xác nhận thêm lịch thuê.",
+                    error_code="RENTAL_SCHEDULE_CONFLICT",
+                )
         booking.status = upper_st
 
     if update_in.deposit_status:

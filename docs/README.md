@@ -11,12 +11,12 @@ Hệ thống Backend được kiến trúc theo dạng **Feature-based (Module h
 
 | Module | Tên Tài Liệu Đặc Tả | Mô tả chức năng chính | Trạng thái |
 | :--- | :--- | :--- | :---: |
-| **Orders** | [order_api.md](order_api.md) | Đặt hàng (mua/thuê/may đo), thanh toán COD/VNPay, tra cứu công khai `HMOOB-...`, hủy đơn | ✅ Hoàn thành |
-| **Cart** | [cart_api.md](cart_api.md) · [FE_CART_REQUIREMENTS.md](FE_CART_REQUIREMENTS.md) | Giỏ hàng lưu DB (`carts`, `cart_items`), hỗ trợ user & `X-Cart-Token`, gộp giỏ, checkout `order_items` & thiết kế UI/UX | ✅ Hoàn thành |
+| **Orders** | [order_api.md](order_api.md) | Đặt hàng (`BUY`/`RENT`/`TAILOR`), chi tiết `order_items`, thanh toán, tra cứu công khai `HMOOB-...`, hủy đơn hoàn kho | ✅ Hoàn thành |
+| **Cart** | [cart_api.md](cart_api.md) · [FE_CART_REQUIREMENTS.md](FE_CART_REQUIREMENTS.md) | Giỏ hàng lưu DB (`carts`, `cart_items`), hỗ trợ `FOR_SALE` & `FOR_RENT` mua đứt (trừ lịch thuê giữ chỗ), `X-Cart-Token`, gộp giỏ, checkout `order_items` | ✅ Hoàn thành |
 | **Auth** | [auth_api.md](auth_api.md) | Đăng ký, đăng nhập, JWT Token (Access & Refresh), hồ sơ cá nhân `/me`, đổi mật khẩu, phân quyền RBAC | ✅ Hoàn thành |
-| **Products** | [products_api.md](products_api.md) | Danh mục sản phẩm, bộ sưu tập ảnh, giá bán lẻ, giá thuê/ngày, tìm kiếm & lọc, Admin CRUD | ✅ Hoàn thành |
-| **Rentals** | [rentals_api.md](rentals_api.md) | Cho thuê trang phục, kiểm tra trùng lịch, cơ chế giữ chỗ tạm thời bằng Redis Lock, quản lý tiền cọc | ✅ Hoàn thành |
-| **Tailors** | [tailors_api.md](tailors_api.md) | May đo theo yêu cầu, tiếp nhận thông số 3 vòng JSON, ảnh mẫu thiết kế, theo dõi tiến độ xưởng | ✅ Hoàn thành |
+| **Products** | [products_api.md](products_api.md) | Danh mục sản phẩm & dịch vụ (`FOR_SALE`, `FOR_RENT`, `CUSTOM_TAILOR`), cờ `is_for_sale`/`is_for_rent`/`is_for_tailor`, bộ sưu tập ảnh, Admin CRUD | ✅ Hoàn thành |
+| **Rentals** | [rentals_api.md](rentals_api.md) | Cho thuê trang phục (`FOR_RENT`), chặn sản phẩm chỉ bán, kiểm tra tồn kho & trùng lịch, Redis Lock, quản lý tiền cọc | ✅ Hoàn thành |
+| **Tailors** | [tailors_api.md](tailors_api.md) | May đo theo yêu cầu (`CUSTOM_TAILOR`): tiếp nhận số đo & địa chỉ, thanh toán trước (`submit-payment`/`confirm-payment`), may đo & giao hàng | ✅ Hoàn thành |
 | **Media** | [media_api.md](media_api.md) | Quản lý media tập trung, upload ảnh/video phân cấp (`products`, `tailors`, `avatars`, `banners`) | ✅ Hoàn thành |
 | **Site Settings** | [site_settings_api.md](site_settings_api.md) | Quản trị biến cài đặt trang web (`site_settings`), CRUD theo ID / `setting_key` (Chỉ `ROLE_ADMIN`) | ✅ Hoàn thành |
 | **System** | [system_api.md](system_api.md) | Health check máy chủ, Root info, cấu hình CORS & Bảng mã lỗi định danh toàn hệ thống (Master Error Dictionary) | ✅ Hoàn thành |

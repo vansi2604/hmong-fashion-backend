@@ -33,6 +33,7 @@ from app.rentals.services import (
     get_rental_booking_by_code,
     get_rental_booking_by_id,
     get_rental_bookings,
+    get_rentable_product,
     update_rental_booking,
 )
 
@@ -100,6 +101,22 @@ def check_availability(
             error_code="INVALID_DATE_RANGE",
         )
 
+    try:
+        product = get_rentable_product(db, payload.product_id)
+    except BadRequestException as exc:
+        return RentalAvailabilityResponse(
+            product_id=payload.product_id,
+            is_available=False,
+            message=exc.message,
+        )
+
+    if int(product.stock or 0) <= 0:
+        return RentalAvailabilityResponse(
+            product_id=payload.product_id,
+            is_available=False,
+            message="Sản phẩm hiện đã hết hàng trong kho, tạm thời chưa thể đặt thuê.",
+        )
+
     has_conflict = check_rental_overlap(
         db=db,
         product_id=payload.product_id,
@@ -137,6 +154,14 @@ def create_booking(
         raise BadRequestException(
             message="Ngày bắt đầu không thể sau ngày kết thúc.",
             error_code="INVALID_DATE_RANGE",
+        )
+
+    # 0. Kiểm tra sản phẩm hợp lệ để cho thuê (FOR_RENT + giá thuê > 0 + còn tồn kho)
+    product = get_rentable_product(db, payload.product_id)
+    if int(product.stock or 0) <= 0:
+        raise ConflictException(
+            message="Sản phẩm hiện đã hết hàng trong kho, tạm thời chưa thể đặt thuê.",
+            error_code="RENTAL_OUT_OF_STOCK",
         )
 
     # 1. Kiểm tra trùng lịch

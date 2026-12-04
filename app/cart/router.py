@@ -73,7 +73,7 @@ def get_my_cart(
     cart = get_or_create_cart(db=db, user_id=user_id, guest_token=guest_token)
     if cart.guest_token:
         response.headers["X-Cart-Token"] = cart.guest_token
-    return build_cart_response(cart)
+    return build_cart_response(cart, db=db)
 
 
 @router.post(

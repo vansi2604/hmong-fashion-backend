@@ -67,6 +67,9 @@ class ProductUpdate(BaseModel):
 class ProductResponse(ProductBase):
     id: int
     is_active: bool
+    is_for_sale: bool = False
+    is_for_rent: bool = False
+    is_for_tailor: bool = False
     created_at: datetime
     images: List[ProductImageResponse] = []
     categories: List[ProductCategoryBrief] = []

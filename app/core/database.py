@@ -139,10 +139,34 @@ def init_db() -> None:
                         conn.execute(text("ALTER TABLE tailor_orders ADD COLUMN order_code VARCHAR(50) DEFAULT NULL"))
                     if "user_id" not in tailor_cols:
                         conn.execute(text("ALTER TABLE tailor_orders ADD COLUMN user_id INTEGER DEFAULT NULL"))
+                    if "product_id" not in tailor_cols:
+                        conn.execute(text("ALTER TABLE tailor_orders ADD COLUMN product_id INTEGER DEFAULT NULL"))
+                    if "product_name" not in tailor_cols:
+                        conn.execute(text("ALTER TABLE tailor_orders ADD COLUMN product_name VARCHAR(200) DEFAULT NULL"))
                     if "customer_address" not in tailor_cols:
                         conn.execute(text("ALTER TABLE tailor_orders ADD COLUMN customer_address VARCHAR(255) DEFAULT NULL"))
                     if "design_image_url" not in tailor_cols:
                         conn.execute(text("ALTER TABLE tailor_orders ADD COLUMN design_image_url VARCHAR(500) DEFAULT NULL"))
+                    if "total_amount" not in tailor_cols:
+                        conn.execute(text("ALTER TABLE tailor_orders ADD COLUMN total_amount FLOAT DEFAULT 0.0"))
+                    if "payment_method" not in tailor_cols:
+                        conn.execute(text("ALTER TABLE tailor_orders ADD COLUMN payment_method VARCHAR(30) DEFAULT 'BANK_TRANSFER'"))
+                    if "payment_status" not in tailor_cols:
+                        conn.execute(text("ALTER TABLE tailor_orders ADD COLUMN payment_status VARCHAR(30) DEFAULT 'UNPAID'"))
+                    if "payment_proof_url" not in tailor_cols:
+                        conn.execute(text("ALTER TABLE tailor_orders ADD COLUMN payment_proof_url VARCHAR(500) DEFAULT NULL"))
+                    if "payment_note" not in tailor_cols:
+                        conn.execute(text("ALTER TABLE tailor_orders ADD COLUMN payment_note TEXT DEFAULT NULL"))
+                    if "paid_at" not in tailor_cols:
+                        conn.execute(text("ALTER TABLE tailor_orders ADD COLUMN paid_at DATETIME DEFAULT NULL"))
+                    if "shipping_carrier" not in tailor_cols:
+                        conn.execute(text("ALTER TABLE tailor_orders ADD COLUMN shipping_carrier VARCHAR(100) DEFAULT NULL"))
+                    if "tracking_code" not in tailor_cols:
+                        conn.execute(text("ALTER TABLE tailor_orders ADD COLUMN tracking_code VARCHAR(100) DEFAULT NULL"))
+                    if "shipped_at" not in tailor_cols:
+                        conn.execute(text("ALTER TABLE tailor_orders ADD COLUMN shipped_at DATETIME DEFAULT NULL"))
+                    if "delivered_at" not in tailor_cols:
+                        conn.execute(text("ALTER TABLE tailor_orders ADD COLUMN delivered_at DATETIME DEFAULT NULL"))
                     if "deposit_amount" not in tailor_cols:
                         conn.execute(text("ALTER TABLE tailor_orders ADD COLUMN deposit_amount FLOAT DEFAULT 0.0"))
                     if "deposit_status" not in tailor_cols:
@@ -151,6 +175,12 @@ def init_db() -> None:
                         conn.execute(text("ALTER TABLE tailor_orders ADD COLUMN staff_notes TEXT DEFAULT NULL"))
                     if "updated_at" not in tailor_cols:
                         conn.execute(text("ALTER TABLE tailor_orders ADD COLUMN updated_at DATETIME DEFAULT NULL"))
+
+                # 4. Migrate product_categories (thêm is_system)
+                res_cats = conn.execute(text("PRAGMA table_info(product_categories)"))
+                cat_cols = [row[1] for row in res_cats.fetchall()]
+                if cat_cols and "is_system" not in cat_cols:
+                    conn.execute(text("ALTER TABLE product_categories ADD COLUMN is_system BOOLEAN NOT NULL DEFAULT 0"))
             except Exception:
                 pass
     elif settings.database_url.startswith("postgresql"):

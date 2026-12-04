@@ -14,9 +14,13 @@
 3. **Hiển thị hình ảnh sản phẩm:**
    - Ảnh đại diện chính: nằm ở trường `primary_image_url`. Nếu trường này là đường dẫn tương đối (ví dụ `uploads/products/...`), FE cần nối với host backend: `http://127.0.0.1:8000/uploads/...`
    - Bộ sưu tập ảnh phụ (Gallery): nằm trong mảng `images: ProductImageResponse[]`.
-4. **Hỗ trợ 2 hình thức kinh doanh:**
-   - **Bán đứt:** `price > 0`
-   - **Cho thuê theo ngày:** `rental_price_per_day > 0`
+4. **Phân tách 3 hình thức cung cấp qua danh mục hệ thống (`SERVICE_TYPE`):**
+   - Hệ thống seed sẵn 3 danh mục con được bảo vệ (`is_system = true`, không thể xóa, ẩn hoặc đổi `code`/`slug`):
+     - `FOR_SALE` (*Sản phẩm bán sẵn*): Chỉ bán đứt (`is_for_sale = true`, `is_for_rent = false`). Không thể thuê dù `rental_price_per_day > 0`.
+     - `FOR_RENT` (*Trang phục cho thuê*): Hỗ trợ cả cho thuê theo ngày (`is_for_rent = true`) **lẫn** thêm vào giỏ hàng mua đứt bình thường (`is_for_sale = true` khi `price > 0` và còn tồn kho khả dụng).
+     - `CUSTOM_TAILOR` (*May đo theo yêu cầu*): Nhận may theo số đo & thanh toán trước (`is_for_tailor = true`). Nếu không gắn thêm `FOR_SALE`/`FOR_RENT`, `is_for_sale = false` (chỉ đặt qua `/api/v1/tailors`).
+   - Không thể gắn đồng thời `FOR_SALE` và `FOR_RENT` trên cùng 1 sản phẩm (`400 CONFLICTING_SERVICE_CATEGORIES`).
+   - Backend kiểm tra giá nhất quán: `FOR_RENT` cần `rental_price_per_day > 0` (`RENTAL_PRICE_REQUIRED`); `FOR_SALE` cần `price > 0` (`SALE_PRICE_REQUIRED`); `CUSTOM_TAILOR` cần `price > 0` (`TAILOR_PRICE_REQUIRED`).
 
 ---
 
@@ -43,20 +47,33 @@ export interface ProductImage {
   is_primary: boolean;         // Có phải ảnh chính không
 }
 
+export interface ProductCategoryBrief {
+  id: number;
+  name: string;
+  slug: string;
+  code: string | null;
+  icon: string | null;
+  is_primary?: boolean;
+}
+
 export interface ProductResponse {
   id: number;
   name: string;                // Tên sản phẩm (vd: "Trang phục Nữ H'Mông Hoa Sa Pa")
   slug: string | null;         // Slug URL thân thiện SEO (vd: "trang-phuc-nu-hmong-hoa-sa-pa")
   description: string | null;  // Mô tả chi tiết, chất liệu, hướng dẫn bảo quản
-  price: number;               // Giá bán lẻ niêm yết (VNĐ)
+  price: number;               // Giá bán lẻ / giá may đo niêm yết (VNĐ)
   rental_price_per_day: number;// Giá cho thuê mỗi ngày (VNĐ/ngày). Bằng 0 nếu không cho thuê
   stock: number;               // Số lượng tồn kho sẵn có
-  category: string;            // TRADITIONAL, MODERN, ACCESSORIES...
+  category: string | null;     // TRADITIONAL, MODERN, ACCESSORIES... (ưu tiên danh mục trang phục)
   primary_media_id: number | null;
   primary_image_url: string | null; // Ảnh đại diện hiển thị ở thẻ sản phẩm (Card)
   is_active: boolean;          // true: đang mở bán; false: tạm ẩn / hết hàng
+  is_for_sale: boolean;        // true nếu thuộc FOR_SALE hoặc FOR_RENT và price > 0
+  is_for_rent: boolean;        // true nếu thuộc FOR_RENT và rental_price_per_day > 0
+  is_for_tailor: boolean;      // true nếu thuộc CUSTOM_TAILOR và price > 0
   created_at: string;          // ISO 8601 string
   images: ProductImage[];      // Danh sách ảnh chi tiết / bộ sưu tập
+  categories?: ProductCategoryBrief[]; // Danh sách danh mục N-N đang gắn
 }
 
 // ==============================================================================
@@ -83,6 +100,8 @@ export interface ProductCreatePayload {
   rental_price_per_day?: number;// Mặc định: 0
   stock?: number;              // Mặc định: 0
   category?: string;           // Mặc định: "TRADITIONAL"
+  category_ids?: number[];     // Danh sách ID danh mục N-N (bao gồm FOR_SALE/FOR_RENT/CUSTOM_TAILOR)
+  primary_category_id?: number; // Danh mục chính hiển thị trên card
   primary_media_id?: number;   // ID ảnh từ module media
   primary_image_url?: string;  // Hoặc URL ảnh trực tiếp
   image_media_ids?: number[];  // Mảng ID các ảnh phụ từ module /media
@@ -96,6 +115,8 @@ export interface ProductUpdatePayload {
   rental_price_per_day?: number;
   stock?: number;
   category?: string;
+  category_ids?: number[];
+  primary_category_id?: number;
   primary_media_id?: number;
   primary_image_url?: string;
   is_active?: boolean;

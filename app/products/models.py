@@ -76,6 +76,37 @@ class Product(Base):
                 return cat
         return cats[0]
 
+    def service_type_codes(self) -> set[str]:
+        """Tập mã danh mục dịch vụ (FOR_SALE, FOR_RENT, CUSTOM_TAILOR) đang gắn với sản phẩm."""
+        codes: set[str] = set()
+        for link in self.category_links:
+            if link.category and link.category.code:
+                code_upper = link.category.code.upper()
+                if code_upper in {"FOR_SALE", "FOR_RENT", "CUSTOM_TAILOR"}:
+                    codes.add(code_upper)
+        return codes
+
+    @property
+    def is_for_sale(self) -> bool:
+        """Sản phẩm bán sẵn hoặc cho thuê (vẫn mua đứt được) và có giá bán > 0."""
+        codes = self.service_type_codes()
+        if codes:
+            return ("FOR_SALE" in codes or "FOR_RENT" in codes) and float(self.price or 0) > 0
+        return float(self.price or 0) > 0
+
+    @property
+    def is_for_rent(self) -> bool:
+        """Cho phép thuê nếu gắn FOR_RENT (hoặc sản phẩm legacy chưa gắn nhóm dịch vụ) và giá thuê/ngày > 0."""
+        codes = self.service_type_codes()
+        if codes:
+            return "FOR_RENT" in codes and float(self.rental_price_per_day or 0) > 0
+        return float(self.rental_price_per_day or 0) > 0
+
+    @property
+    def is_for_tailor(self) -> bool:
+        """Chỉ nhận may đo theo yêu cầu nếu gắn danh mục CUSTOM_TAILOR và có giá trang phục > 0."""
+        return "CUSTOM_TAILOR" in self.service_type_codes() and float(self.price or 0) > 0
+
 
 class ProductImage(Base):
     __tablename__ = "product_images"

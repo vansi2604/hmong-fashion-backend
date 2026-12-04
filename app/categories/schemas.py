@@ -112,6 +112,7 @@ class ProductCategoryResponse(BaseModel):
     parent_id: Optional[int] = None
     display_order: int
     is_active: bool
+    is_system: bool = False
     product_count: int = 0
     total_product_count: int = 0
     children_count: int = 0

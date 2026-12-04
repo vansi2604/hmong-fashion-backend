@@ -15,13 +15,17 @@ from app.tailors.schemas import (
     TailorOrderCreate,
     TailorOrderResponse,
     TailorOrderUpdateStatus,
+    TailorPaymentConfirm,
+    TailorPaymentSubmit,
 )
 from app.tailors.services import (
     cancel_tailor_order,
+    confirm_tailor_payment,
     create_tailor_order,
     get_tailor_order_by_code,
     get_tailor_order_by_id,
     get_tailor_orders,
+    submit_tailor_payment,
     update_tailor_order,
 )
 
@@ -45,9 +49,9 @@ router = APIRouter(
     status_code=status.HTTP_201_CREATED,
     summary="[Khách hàng / Vãng lai] Gửi yêu cầu đặt may đo trang phục",
     description=(
-        "Khách hàng điền thông tin cá nhân (họ tên, SĐT, địa chỉ), số đo (chiều cao, cân nặng, các vòng), "
-        "kèm mẫu thiết kế muốn may (mã mẫu hoặc link ảnh mẫu tải lên). "
-        "Đơn đặt hàng được lưu vào hệ thống ở trạng thái PENDING_CONFIRMATION để nhân viên xưởng gọi điện tư vấn, xác nhận và lấy cọc."
+        "Khách hàng điền thông tin cá nhân (họ tên, SĐT, địa chỉ giao hàng), số đo (chiều cao, cân nặng, các vòng), "
+        "kèm sản phẩm may đo (product_id thuộc CUSTOM_TAILOR) hoặc mẫu thiết kế riêng. "
+        "Đơn được lưu ở trạng thái PENDING_PAYMENT để khách hàng thanh toán trước giá trang phục trước khi xưởng tiến hành may và giao hàng."
     ),
 )
 def create_order(
@@ -143,11 +147,66 @@ def get_order(
     return order
 
 
+@router.post(
+    "/{order_id}/submit-payment",
+    response_model=TailorOrderResponse,
+    summary="[Khách hàng / Vãng lai] Xác nhận đã chuyển khoản thanh toán trước",
+    description="Khách hàng gửi thông tin chuyển khoản / ảnh biên lai để nhân viên đối soát trước khi xưởng tiến hành may.",
+)
+def submit_payment(
+    order_id: int,
+    payload: TailorPaymentSubmit,
+    current_user: Optional[User] = Depends(get_optional_current_user),
+    db: Session = Depends(get_db),
+):
+    order = get_tailor_order_by_id(db=db, order_id=order_id)
+    if not order:
+        raise NotFoundException(
+            message=f"Không tìm thấy đơn may đo với ID {order_id}.",
+            error_code="TAILOR_ORDER_NOT_FOUND",
+        )
+
+    user_id = current_user.id if current_user else None
+    is_staff_or_admin = False
+    if current_user:
+        roles, _ = extract_roles_and_permissions(current_user)
+        is_staff_or_admin = "ROLE_ADMIN" in roles or "ROLE_STAFF" in roles
+
+    return submit_tailor_payment(
+        db=db,
+        order=order,
+        payload=payload,
+        user_id=user_id,
+        is_staff_or_admin=is_staff_or_admin,
+    )
+
+
+@router.patch(
+    "/{order_id}/confirm-payment",
+    response_model=TailorOrderResponse,
+    summary="[Admin/Staff] Xác nhận đã nhận thanh toán trước cho đơn may đo",
+    description="Xác nhận tiền thanh toán giá trang phục đã vào tài khoản, chuyển đơn sang trạng thái PAID để xưởng tiến hành may.",
+    dependencies=[Depends(require_roles("ROLE_ADMIN", "ROLE_STAFF"))],
+)
+def confirm_payment(
+    order_id: int,
+    payload: Optional[TailorPaymentConfirm] = None,
+    db: Session = Depends(get_db),
+):
+    order = get_tailor_order_by_id(db=db, order_id=order_id)
+    if not order:
+        raise NotFoundException(
+            message=f"Không tìm thấy đơn may đo với ID {order_id}.",
+            error_code="TAILOR_ORDER_NOT_FOUND",
+        )
+    return confirm_tailor_payment(db=db, order=order, payload=payload)
+
+
 @router.patch(
     "/{order_id}/status",
     response_model=TailorOrderResponse,
-    summary="[Admin/Staff] Xác nhận đơn, cập nhật tiền cọc & tiến độ may",
-    description="Nhân viên gọi điện thoại cho khách hàng xác nhận mẫu, chốt giá, ghi nhận tiền cọc và cập nhật tiến độ may.",
+    summary="[Admin/Staff] Cập nhật tiến độ may đo & giao hàng",
+    description="Cập nhật tiến độ may đo (MEASURING, IN_PROGRESS, READY) và giao hàng (SHIPPING, DELIVERED). Bắt buộc đơn đã thanh toán trước (PAID).",
     dependencies=[Depends(require_roles("ROLE_ADMIN", "ROLE_STAFF"))],
 )
 def update_status(
@@ -168,7 +227,7 @@ def update_status(
     "/{order_id}/cancel",
     response_model=TailorOrderResponse,
     summary="[Tài khoản] Hủy yêu cầu may đo",
-    description="Khách hàng có thể hủy yêu cầu may đo nếu đơn vẫn đang chờ liên hệ xác nhận (PENDING_CONFIRMATION).",
+    description="Khách hàng có thể hủy yêu cầu may đo trước khi xưởng tiến hành cắt may (PENDING_PAYMENT, PAID).",
 )
 def cancel_order(
     order_id: int,

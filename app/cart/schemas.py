@@ -15,6 +15,9 @@ class CartProductSummary(BaseModel):
     category: str | None = None
     primary_image_url: str | None = None
     is_active: bool
+    is_for_sale: bool = True
+    is_for_rent: bool = False
+    is_for_tailor: bool = False
 
     model_config = ConfigDict(from_attributes=True)
 

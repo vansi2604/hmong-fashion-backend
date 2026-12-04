@@ -12,6 +12,7 @@ from app.core.exceptions import (
 )
 from app.orders.models import Order
 from app.orders.schemas import OrderCreate, OrderUpdateStatus
+from app.products.models import Product
 
 
 def generate_order_code() -> str:
@@ -145,6 +146,16 @@ def get_order_by_code(db: Session, order_code: str) -> Optional[Order]:
     return db.scalar(stmt)
 
 
+def _restore_buy_order_stock(db: Session, order: Order) -> None:
+    """Hoàn trả tồn kho cho các sản phẩm trong đơn mua sắm khi hủy đơn."""
+    if order.order_type == "BUY" and order.items:
+        for item in order.items:
+            if item.product_id:
+                product = db.get(Product, item.product_id)
+                if product:
+                    product.stock = int(product.stock or 0) + int(item.quantity or 0)
+
+
 def update_order(db: Session, order: Order, update_in: OrderUpdateStatus) -> Order:
     """Cập nhật trạng thái xử lý hoặc trạng thái thanh toán."""
     if update_in.status:
@@ -154,6 +165,13 @@ def update_order(db: Session, order: Order, update_in: OrderUpdateStatus) -> Ord
                 message=f"Trạng thái đơn hàng '{update_in.status}' không hợp lệ. Cho phép: {', '.join(sorted(VALID_ORDER_STATUSES))}",
                 error_code="INVALID_STATUS",
             )
+        if order.status == "CANCELLED" and upper_st != "CANCELLED":
+            raise BadRequestException(
+                message="Đơn hàng đã bị hủy trước đó, không thể chuyển sang trạng thái khác.",
+                error_code="ORDER_ALREADY_CANCELLED",
+            )
+        if upper_st == "CANCELLED" and order.status != "CANCELLED":
+            _restore_buy_order_stock(db, order)
         order.status = upper_st
 
     if update_in.payment_status:
@@ -183,11 +201,25 @@ def cancel_order(
             error_code="INSUFFICIENT_PERMISSIONS",
         )
 
+    if order.status == "CANCELLED":
+        raise BadRequestException(
+            message="Đơn hàng này đã được hủy trước đó.",
+            error_code="ORDER_ALREADY_CANCELLED",
+        )
+
+    if order.status == "COMPLETED":
+        raise BadRequestException(
+            message="Đơn hàng đã hoàn tất, không thể hủy.",
+            error_code="ORDER_CANNOT_BE_CANCELLED",
+        )
+
     if order.status not in ["PENDING"] and not is_staff_or_admin:
         raise BadRequestException(
             message="Đơn hàng đang được xử lý hoặc đã hoàn tất, không thể tự hủy. Vui lòng liên hệ nhân viên.",
             error_code="ORDER_CANNOT_BE_CANCELLED",
         )
+
+    _restore_buy_order_stock(db, order)
 
     order.status = "CANCELLED"
     db.commit()
