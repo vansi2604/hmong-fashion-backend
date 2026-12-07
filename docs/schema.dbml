@@ -1,0 +1,404 @@
+Project hmong_fashion {
+  database_type: 'SQLite'
+  Note: 'Schema đã chuẩn hóa: orders làm đơn gốc chung (BUY, RENT, TAILOR) + payments + shipments + rental_bookings (1-1) + tailor_orders (1-1)'
+}
+
+// ==========================================
+// NHÓM AUTH & PHÂN QUYỀN (RBAC)
+// ==========================================
+
+Table users {
+  id integer [pk, increment]
+  username varchar(50) [unique, not null]
+  email varchar(100) [unique, not null]
+  phone varchar(20) [unique, null]
+  password_hash varchar(255) [not null]
+  status varchar(20) [not null, default: 'ACTIVE', note: 'ACTIVE, INACTIVE, SUSPENDED, PENDING']
+  created_at datetime [not null]
+  updated_at datetime [not null]
+
+  indexes {
+    status
+  }
+}
+
+Table customer_profiles {
+  id integer [pk, increment]
+  user_id integer [unique, not null]
+  full_name varchar(100) [null]
+  avatar_url varchar(255) [null]
+  gender varchar(10) [null, note: 'MALE, FEMALE, OTHER']
+  date_of_birth date [null]
+  address text [null]
+  loyalty_points integer [not null, default: 0]
+}
+
+Table roles {
+  id integer [pk, increment]
+  code varchar(50) [unique, not null, note: 'ROLE_ADMIN, ROLE_CUSTOMER...']
+  name varchar(100) [not null]
+  description text [null]
+}
+
+Table permissions {
+  id integer [pk, increment]
+  code varchar(100) [unique, not null, note: 'user:read, product:delete...']
+  name varchar(100) [not null]
+  module varchar(50) [null, note: 'USER_MGMT, ORDER_MGMT...']
+
+  indexes {
+    module
+  }
+}
+
+Table user_roles {
+  user_id integer [not null]
+  role_id integer [not null]
+
+  indexes {
+    (user_id, role_id) [pk]
+  }
+}
+
+Table role_permissions {
+  role_id integer [not null]
+  permission_id integer [not null]
+
+  indexes {
+    (role_id, permission_id) [pk]
+  }
+}
+
+Table user_tokens {
+  id integer [pk, increment]
+  user_id integer [not null]
+  refresh_token varchar(512) [unique, not null]
+  device_info varchar(255) [null]
+  is_revoked boolean [not null, default: false]
+  expires_at datetime [not null]
+  created_at datetime [not null]
+
+  indexes {
+    user_id
+  }
+}
+
+// ==========================================
+// NHÓM SẢN PHẨM, DANH MỤC & MEDIA
+// ==========================================
+
+Table media_files {
+  id integer [pk, increment]
+  filename varchar(255) [not null]
+  file_path varchar(500) [not null]
+  url varchar(500) [not null]
+  folder varchar(100) [not null, default: 'products/originals']
+  media_type varchar(20) [not null, default: 'IMAGE', note: 'IMAGE, VIDEO']
+  file_type varchar(100) [not null]
+  file_size integer [not null, default: 0]
+  alt_text varchar(255) [null]
+  created_at datetime [not null]
+
+  indexes {
+    folder
+    media_type
+  }
+}
+
+Table product_categories {
+  id integer [pk, increment]
+  name varchar(120) [not null]
+  slug varchar(140) [unique, not null]
+  code varchar(50) [unique, null]
+  description text [null]
+  icon varchar(50) [null]
+  image_url varchar(500) [null]
+  parent_id integer [null]
+  display_order integer [not null, default: 0]
+  is_active boolean [not null, default: true]
+  is_system boolean [not null, default: false]
+  created_at datetime [not null]
+  updated_at datetime [null]
+
+  indexes {
+    parent_id
+  }
+}
+
+Table products {
+  id integer [pk, increment]
+  name varchar(200) [not null]
+  slug varchar(220) [unique, not null]
+  description text [null]
+  price float [not null, default: 0.0]
+  rental_price_per_day float [not null, default: 0.0]
+  stock integer [not null, default: 0]
+  category varchar(140) [null, note: 'Cột tương thích ngược; quan hệ N-N chính nằm ở product_category_links']
+  primary_media_id integer [null]
+  primary_image_url varchar(500) [null]
+  is_active boolean [not null, default: true]
+  created_at datetime [not null]
+
+  indexes {
+    category
+  }
+}
+
+Table product_images {
+  id integer [pk, increment]
+  product_id integer [not null]
+  media_id integer [null]
+  image_url varchar(500) [not null]
+  display_order integer [not null, default: 0]
+  is_primary boolean [not null, default: false]
+
+  indexes {
+    product_id
+  }
+}
+
+Table product_category_links {
+  product_id integer [not null]
+  category_id integer [not null]
+  is_primary boolean [not null, default: false]
+  created_at datetime [not null]
+
+  indexes {
+    (product_id, category_id) [pk]
+    product_id
+    category_id
+  }
+}
+
+// ==========================================
+// NHÓM GIỎ HÀNG
+// ==========================================
+
+Table carts {
+  id integer [pk, increment]
+  user_id integer [unique, null]
+  guest_token varchar(64) [unique, null]
+  created_at datetime [not null]
+  updated_at datetime [not null]
+}
+
+Table cart_items {
+  id integer [pk, increment]
+  cart_id integer [not null]
+  product_id integer [not null]
+  size varchar(50) [not null, default: '']
+  quantity integer [not null, default: 1]
+  created_at datetime [not null]
+  updated_at datetime [not null]
+
+  indexes {
+    (cart_id, product_id, size) [unique, name: 'uq_cart_product_size']
+    cart_id
+    product_id
+  }
+}
+
+// ==========================================
+// NHÓM ĐƠN HÀNG GỐC, THANH TOÁN & VẬN CHUYỂN
+// ==========================================
+
+Table orders {
+  id integer [pk, increment]
+  order_code varchar(50) [unique, not null, note: 'HMOOB-..., RENT-..., TAILOR-...']
+  user_id integer [null]
+  order_type varchar(20) [not null, default: 'BUY', note: 'BUY, RENT, TAILOR']
+  customer_name varchar(100) [not null]
+  customer_phone varchar(20) [not null]
+  shipping_address varchar(255) [null]
+  total_amount float [not null, default: 0.0]
+  status varchar(30) [not null, default: 'PENDING']
+  notes text [null]
+  staff_notes text [null]
+  created_at datetime [not null]
+  updated_at datetime [null]
+
+  indexes {
+    user_id
+    order_type
+    customer_phone
+    status
+  }
+}
+
+Table order_items {
+  id integer [pk, increment]
+  order_id integer [not null]
+  product_id integer [null]
+  product_name varchar(200) [not null]
+  product_slug varchar(220) [null]
+  size varchar(50) [null]
+  quantity integer [not null, default: 1]
+  unit_price float [not null, default: 0.0]
+  subtotal float [not null, default: 0.0]
+
+  indexes {
+    order_id
+    product_id
+  }
+}
+
+Table payments {
+  id integer [pk, increment]
+  order_id integer [not null]
+  payment_type varchar(20) [not null, default: 'FULL', note: 'FULL, DEPOSIT, REFUND']
+  method varchar(30) [not null, default: 'COD', note: 'COD, BANK_TRANSFER, VNPAY']
+  amount float [not null, default: 0.0]
+  status varchar(30) [not null, default: 'PENDING', note: 'PENDING, UNPAID, PENDING_VERIFICATION, PAID, FAILED, REFUNDED']
+  proof_url varchar(500) [null]
+  note text [null]
+  paid_at datetime [null]
+  created_at datetime [not null]
+  updated_at datetime [null]
+
+  indexes {
+    order_id
+    payment_type
+    status
+  }
+}
+
+Table shipments {
+  id integer [pk, increment]
+  order_id integer [unique, not null]
+  carrier varchar(100) [null]
+  tracking_code varchar(100) [null]
+  status varchar(30) [not null, default: 'PENDING', note: 'PENDING, SHIPPING, DELIVERED, RETURNED, CANCELLED']
+  shipped_at datetime [null]
+  delivered_at datetime [null]
+  created_at datetime [not null]
+  updated_at datetime [null]
+
+  indexes {
+    tracking_code
+    status
+  }
+}
+
+// ==========================================
+// NHÓM CHI TIẾT THUÊ & MAY ĐO (1-1 VỚI ORDERS)
+// ==========================================
+
+Table rental_bookings {
+  id integer [pk, increment]
+  order_id integer [unique, not null]
+  product_id integer [not null]
+  start_date date [not null]
+  end_date date [not null]
+  deposit_amount float [not null, default: 0.0]
+  deposit_status varchar(30) [not null, default: 'PENDING_DEPOSIT', note: 'PENDING_DEPOSIT, DEPOSITED, REFUNDED']
+
+  indexes {
+    product_id
+    deposit_status
+  }
+}
+
+Table tailor_orders {
+  id integer [pk, increment]
+  order_id integer [unique, not null]
+  product_id integer [null]
+  product_name varchar(200) [null]
+  design_code varchar(100) [not null]
+  design_image_url varchar(500) [null]
+  measurements json [not null]
+
+  indexes {
+    product_id
+    design_code
+  }
+}
+
+// ==========================================
+// NHÓM CẤU HÌNH HỆ THỐNG
+// ==========================================
+
+Table site_settings {
+  id integer [pk, increment]
+  setting_key varchar(100) [unique, not null]
+  setting_value text [null]
+  setting_type varchar(30) [null, default: 'STRING']
+  description text [null]
+  updated_at datetime [null]
+}
+
+// ==========================================
+// QUAN HỆ (RELATIONSHIPS)
+// ==========================================
+
+Ref: customer_profiles.user_id - users.id [delete: cascade]
+Ref: user_tokens.user_id > users.id [delete: cascade]
+Ref: user_roles.user_id > users.id [delete: cascade]
+Ref: user_roles.role_id > roles.id [delete: cascade]
+Ref: role_permissions.role_id > roles.id [delete: cascade]
+Ref: role_permissions.permission_id > permissions.id [delete: cascade]
+
+Ref: product_categories.parent_id > product_categories.id [delete: set null]
+Ref: products.primary_media_id > media_files.id [delete: set null]
+Ref: product_images.product_id > products.id [delete: cascade]
+Ref: product_images.media_id > media_files.id [delete: set null]
+Ref: product_category_links.product_id > products.id [delete: cascade]
+Ref: product_category_links.category_id > product_categories.id [delete: cascade]
+
+Ref: carts.user_id - users.id [delete: cascade]
+Ref: cart_items.cart_id > carts.id [delete: cascade]
+Ref: cart_items.product_id > products.id [delete: cascade]
+
+Ref: orders.user_id > users.id [delete: set null]
+Ref: order_items.order_id > orders.id [delete: cascade]
+Ref: order_items.product_id > products.id [delete: set null]
+Ref: payments.order_id > orders.id [delete: cascade]
+Ref: shipments.order_id - orders.id [delete: cascade]
+
+Ref: rental_bookings.order_id - orders.id [delete: cascade]
+Ref: rental_bookings.product_id > products.id [delete: restrict]
+
+Ref: tailor_orders.order_id - orders.id [delete: cascade]
+Ref: tailor_orders.product_id > products.id [delete: set null]
+
+// ==========================================
+// GOM NHÓM BẢNG TRÊN SƠ ĐỒ
+// ==========================================
+
+TableGroup auth_rbac {
+  users
+  customer_profiles
+  roles
+  permissions
+  user_roles
+  role_permissions
+  user_tokens
+}
+
+TableGroup catalog_media {
+  media_files
+  product_categories
+  products
+  product_images
+  product_category_links
+}
+
+TableGroup shopping_cart {
+  carts
+  cart_items
+}
+
+TableGroup orders_core {
+  orders
+  order_items
+  payments
+  shipments
+}
+
+TableGroup rentals_tailors {
+  rental_bookings
+  tailor_orders
+}
+
+TableGroup system_settings {
+  site_settings
+}

@@ -2,11 +2,12 @@ import uuid
 from datetime import datetime, timezone
 from typing import List, Optional
 from sqlalchemy import select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.auth.models import User
 from app.categories.models import ProductCategoryLink
 from app.core.exceptions import BadRequestException, ForbiddenException, NotFoundException
+from app.orders.models import Order, Payment, Shipment
 from app.products.models import Product
 from app.tailors.models import TailorOrder
 from app.tailors.schemas import (
@@ -28,6 +29,13 @@ def generate_tailor_code() -> str:
     return f"TAILOR-{date_str}-{short_uuid}"
 
 
+def _tailor_load_options():
+    return (
+        joinedload(TailorOrder.order).selectinload(Order.payments),
+        joinedload(TailorOrder.order).selectinload(Order.shipment),
+    )
+
+
 def _validate_tailor_payment_method(payment_method: str) -> str:
     upper_method = (payment_method or "").strip().upper()
     if upper_method == "COD":
@@ -43,13 +51,39 @@ def _validate_tailor_payment_method(payment_method: str) -> str:
     return upper_method
 
 
+def _get_or_create_tailor_payment(
+    order: Order,
+    payment_type: str = "FULL",
+    default_method: str = "BANK_TRANSFER",
+    default_status: str = "UNPAID",
+) -> Payment:
+    for pay in reversed(order.payments):
+        if pay.payment_type == payment_type:
+            return pay
+    pay = Payment(
+        order_id=order.id,
+        payment_type=payment_type,
+        method=default_method,
+        amount=float(order.total_amount or 0.0) if payment_type == "FULL" else 0.0,
+        status=default_status,
+    )
+    order.payments.append(pay)
+    return pay
+
+
+def _get_or_create_shipment(order: Order) -> Shipment:
+    if order.shipment is None:
+        order.shipment = Shipment(order_id=order.id, status="PENDING")
+    return order.shipment
+
+
 def create_tailor_order(
     db: Session,
     order_in: TailorOrderCreate,
     user_id: Optional[int] = None,
 ) -> TailorOrder:
     """
-    Tạo mới đơn may đo theo yêu cầu kèm số đo cơ thể và mẫu sản phẩm.
+    Tạo mới đơn may đo theo yêu cầu gắn với bảng gốc `orders` và bảng `payments`.
     Trạng thái ban đầu: PENDING_PAYMENT (Chờ thanh toán trước giá trang phục trước khi may).
     """
     payment_method_upper = _validate_tailor_payment_method(order_in.payment_method)
@@ -58,7 +92,6 @@ def create_tailor_order(
     customer_phone = order_in.customer_phone
     customer_address = order_in.customer_address
 
-    # Tự động lấy thông tin liên lạc từ hồ sơ nếu khách hàng không nhập đè
     if user_id:
         user = db.get(User, user_id)
         if user:
@@ -73,7 +106,6 @@ def create_tailor_order(
             if not customer_address and user.profile:
                 customer_address = user.profile.address
 
-    # Bắt buộc phải có họ tên và số điện thoại
     if not customer_name or not customer_phone:
         raise BadRequestException(
             message="Vui lòng cung cấp họ tên và số điện thoại để xác nhận đơn may và giao hàng.",
@@ -86,7 +118,6 @@ def create_tailor_order(
             error_code="MISSING_SHIPPING_ADDRESS",
         )
 
-    # Kiểm tra số đo cơ bản (ít nhất phải có chiều cao hoặc một trong các số đo chính)
     measurements_data = order_in.measurements.model_dump(exclude_none=True) if order_in.measurements else {}
     if order_in.height is not None and "height" not in measurements_data:
         measurements_data["height"] = order_in.height
@@ -132,31 +163,40 @@ def create_tailor_order(
             error_code="MISSING_DESIGN_CODE",
         )
 
-    order = TailorOrder(
+    order = Order(
         order_code=generate_tailor_code(),
         user_id=user_id,
-        product_id=product_id,
-        product_name=product_name,
+        order_type="TAILOR",
         customer_name=customer_name,
         customer_phone=customer_phone,
-        customer_address=customer_address.strip(),
+        shipping_address=customer_address.strip(),
+        total_amount=total_amount,
+        status="PENDING_PAYMENT",
+        notes=order_in.notes,
+        staff_notes=None,
+        payments=[
+            Payment(
+                payment_type="FULL",
+                method=payment_method_upper,
+                amount=total_amount,
+                status="UNPAID",
+            )
+        ],
+    )
+    db.add(order)
+    db.flush()
+
+    tailor_order = TailorOrder(
+        order_id=order.id,
+        product_id=product_id,
+        product_name=product_name,
         design_code=design_code,
         design_image_url=design_image_url,
         measurements=measurements_data,
-        notes=order_in.notes,
-        total_amount=total_amount,
-        estimated_price=total_amount,
-        payment_method=payment_method_upper,
-        payment_status="UNPAID",
-        deposit_amount=0.0,
-        deposit_status="PENDING_DEPOSIT",
-        status="PENDING_PAYMENT",
-        staff_notes=None,
     )
-    db.add(order)
+    db.add(tailor_order)
     db.commit()
-    db.refresh(order)
-    return order
+    return get_tailor_order_by_id(db, tailor_order.id)  # type: ignore[return-value]
 
 
 def get_tailor_orders(
@@ -169,27 +209,41 @@ def get_tailor_orders(
     limit: int = 50,
 ) -> List[TailorOrder]:
     """Lấy danh sách các đơn may đo (có phân quyền theo user_id và các bộ lọc)."""
-    stmt = select(TailorOrder)
+    stmt = (
+        select(TailorOrder)
+        .join(Order, TailorOrder.order_id == Order.id)
+        .options(*_tailor_load_options())
+    )
     if user_id:
-        stmt = stmt.where(TailorOrder.user_id == user_id)
+        stmt = stmt.where(Order.user_id == user_id)
     if design_code:
         stmt = stmt.where(TailorOrder.design_code == design_code)
     if order_status:
-        stmt = stmt.where(TailorOrder.status == order_status.upper())
+        stmt = stmt.where(Order.status == order_status.upper())
     if customer_phone:
-        stmt = stmt.where(TailorOrder.customer_phone == customer_phone)
+        stmt = stmt.where(Order.customer_phone == customer_phone)
     stmt = stmt.order_by(TailorOrder.id.desc()).offset(skip).limit(limit)
     return list(db.scalars(stmt).all())
 
 
 def get_tailor_order_by_id(db: Session, order_id: int) -> Optional[TailorOrder]:
     """Tìm đơn may đo theo ID."""
-    return db.get(TailorOrder, order_id)
+    stmt = (
+        select(TailorOrder)
+        .options(*_tailor_load_options())
+        .where(TailorOrder.id == order_id)
+    )
+    return db.scalar(stmt)
 
 
 def get_tailor_order_by_code(db: Session, order_code: str) -> Optional[TailorOrder]:
     """Tìm đơn may đo theo mã đơn (cho tra cứu công khai)."""
-    stmt = select(TailorOrder).where(TailorOrder.order_code == order_code)
+    stmt = (
+        select(TailorOrder)
+        .join(Order, TailorOrder.order_id == Order.id)
+        .options(*_tailor_load_options())
+        .where(Order.order_code == order_code)
+    )
     return db.scalar(stmt)
 
 
@@ -229,12 +283,14 @@ def submit_tailor_payment(
     is_staff_or_admin: bool = False,
 ) -> TailorOrder:
     """Khách hàng gửi xác nhận đã thanh toán trước giá trang phục (chờ nhân viên đối soát)."""
-    if order.user_id is not None and not is_staff_or_admin and order.user_id != user_id:
+    root_order = order.order
+
+    if root_order.user_id is not None and not is_staff_or_admin and root_order.user_id != user_id:
         raise ForbiddenException(
             message="Bạn không có quyền thao tác thanh toán trên đơn may đo này.",
             error_code="INSUFFICIENT_PERMISSIONS",
         )
-    if order.status == "CANCELLED":
+    if root_order.status == "CANCELLED":
         raise BadRequestException(
             message="Đơn may đo đã bị hủy, không thể thanh toán.",
             error_code="TAILOR_ORDER_CANCELLED",
@@ -249,23 +305,25 @@ def submit_tailor_payment(
             message="Đơn may đo đã được hoàn tiền, không thể thanh toán lại.",
             error_code="TAILOR_ORDER_REFUNDED",
         )
-    if float(order.total_amount or 0) <= 0:
+    if float(root_order.total_amount or 0) <= 0:
         raise BadRequestException(
             message="Đơn may đo chưa có giá chính thức để thanh toán.",
             error_code="TAILOR_PRICE_NOT_SET",
         )
 
+    payment = _get_or_create_tailor_payment(root_order, payment_type="FULL")
     if payload.payment_method:
-        order.payment_method = _validate_tailor_payment_method(payload.payment_method)
+        payment.method = _validate_tailor_payment_method(payload.payment_method)
     if payload.payment_proof_url is not None:
-        order.payment_proof_url = payload.payment_proof_url
+        payment.proof_url = payload.payment_proof_url
     if payload.payment_note is not None:
-        order.payment_note = payload.payment_note
+        payment.note = payload.payment_note
+    payment.amount = float(root_order.total_amount)
+    payment.status = "PENDING_VERIFICATION"
 
-    order.payment_status = "PENDING_VERIFICATION"
+    root_order.updated_at = datetime.now(timezone.utc)
     db.commit()
-    db.refresh(order)
-    return order
+    return get_tailor_order_by_id(db, order.id)  # type: ignore[return-value]
 
 
 def confirm_tailor_payment(
@@ -274,29 +332,32 @@ def confirm_tailor_payment(
     payload: Optional[TailorPaymentConfirm] = None,
 ) -> TailorOrder:
     """Admin/Staff xác nhận đã nhận thanh toán trước đủ giá trang phục, mở khóa bước may."""
-    if order.status == "CANCELLED":
+    root_order = order.order
+
+    if root_order.status == "CANCELLED":
         raise BadRequestException(
             message="Đơn may đo đã bị hủy, không thể xác nhận thanh toán.",
             error_code="TAILOR_ORDER_CANCELLED",
         )
-    if float(order.total_amount or 0) <= 0:
+    if float(root_order.total_amount or 0) <= 0:
         raise BadRequestException(
             message="Vui lòng cập nhật giá trang phục (estimated_price) trước khi xác nhận thanh toán.",
             error_code="TAILOR_PRICE_NOT_SET",
         )
 
-    order.payment_status = "PAID"
-    order.paid_at = datetime.now(timezone.utc)
-    order.deposit_amount = float(order.total_amount)
-    order.deposit_status = "DEPOSITED"
-    if order.status in {"PENDING_PAYMENT", "PENDING_CONFIRMATION"}:
-        order.status = "PAID"
+    payment = _get_or_create_tailor_payment(root_order, payment_type="FULL")
+    payment.amount = float(root_order.total_amount)
+    payment.status = "PAID"
+    payment.paid_at = datetime.now(timezone.utc)
+
+    if root_order.status in {"PENDING_PAYMENT", "PENDING_CONFIRMATION"}:
+        root_order.status = "PAID"
     if payload and payload.staff_notes is not None:
-        order.staff_notes = payload.staff_notes
+        root_order.staff_notes = payload.staff_notes
+    root_order.updated_at = datetime.now(timezone.utc)
 
     db.commit()
-    db.refresh(order)
-    return order
+    return get_tailor_order_by_id(db, order.id)  # type: ignore[return-value]
 
 
 def update_tailor_order(
@@ -305,44 +366,64 @@ def update_tailor_order(
     update_in: TailorOrderUpdateStatus,
 ) -> TailorOrder:
     """Cập nhật giá, tiến độ may đo và giao hàng theo State Guards (bắt buộc thanh toán trước khi may)."""
-    if order.status == "CANCELLED" and (not update_in.status or update_in.status.upper() != "CANCELLED"):
+    root_order = order.order
+
+    if root_order.status == "CANCELLED" and (not update_in.status or update_in.status.upper() != "CANCELLED"):
         raise BadRequestException(
             message="Đơn may đo đã bị hủy, không thể cập nhật trạng thái xử lý.",
             error_code="TAILOR_ORDER_CANCELLED",
         )
-    if order.status == "DELIVERED" and update_in.status and update_in.status.upper() != "DELIVERED":
+    if root_order.status == "DELIVERED" and update_in.status and update_in.status.upper() != "DELIVERED":
         raise BadRequestException(
             message="Đơn may đo đã giao hoàn tất, không thể chuyển ngược trạng thái.",
             error_code="TAILOR_ORDER_ALREADY_DELIVERED",
         )
 
     if update_in.estimated_price is not None:
-        order.estimated_price = update_in.estimated_price
-        if order.payment_status in {"UNPAID", "PENDING_VERIFICATION"}:
-            order.total_amount = update_in.estimated_price
+        root_order.total_amount = update_in.estimated_price
+        full_payment = _get_or_create_tailor_payment(root_order, payment_type="FULL")
+        if full_payment.status in {"UNPAID", "PENDING_VERIFICATION"}:
+            full_payment.amount = update_in.estimated_price
 
-    if update_in.deposit_status:
-        upper_dep = update_in.deposit_status.upper()
-        if upper_dep not in VALID_DEPOSIT_STATUSES:
-            raise BadRequestException(
-                message=f"Trạng thái cọc '{update_in.deposit_status}' không hợp lệ. Cho phép: {', '.join(sorted(VALID_DEPOSIT_STATUSES))}",
-                error_code="INVALID_DEPOSIT_STATUS",
-            )
-        order.deposit_status = upper_dep
+    if update_in.deposit_status or update_in.deposit_amount is not None:
+        dep_payment = _get_or_create_tailor_payment(
+            root_order,
+            payment_type="DEPOSIT",
+            default_method=order.payment_method,
+            default_status="UNPAID",
+        )
+        if update_in.deposit_status:
+            upper_dep = update_in.deposit_status.upper()
+            if upper_dep not in VALID_DEPOSIT_STATUSES:
+                raise BadRequestException(
+                    message=f"Trạng thái cọc '{update_in.deposit_status}' không hợp lệ. Cho phép: {', '.join(sorted(VALID_DEPOSIT_STATUSES))}",
+                    error_code="INVALID_DEPOSIT_STATUS",
+                )
+            if upper_dep == "DEPOSITED":
+                dep_payment.status = "PAID"
+                if not dep_payment.paid_at:
+                    dep_payment.paid_at = datetime.now(timezone.utc)
+            elif upper_dep == "REFUNDED":
+                dep_payment.status = "REFUNDED"
+            else:
+                dep_payment.status = "UNPAID"
 
-    if update_in.deposit_amount is not None:
-        order.deposit_amount = update_in.deposit_amount
-        if order.deposit_amount > 0 and not update_in.deposit_status:
-            order.deposit_status = "DEPOSITED"
+        if update_in.deposit_amount is not None:
+            dep_payment.amount = update_in.deposit_amount
+            if update_in.deposit_amount > 0 and not update_in.deposit_status:
+                dep_payment.status = "PAID"
+                if not dep_payment.paid_at:
+                    dep_payment.paid_at = datetime.now(timezone.utc)
 
-    if update_in.shipping_carrier is not None:
-        order.shipping_carrier = update_in.shipping_carrier
-
-    if update_in.tracking_code is not None:
-        order.tracking_code = update_in.tracking_code
+    if update_in.shipping_carrier is not None or update_in.tracking_code is not None:
+        shipment = _get_or_create_shipment(root_order)
+        if update_in.shipping_carrier is not None:
+            shipment.carrier = update_in.shipping_carrier
+        if update_in.tracking_code is not None:
+            shipment.tracking_code = update_in.tracking_code
 
     if update_in.staff_notes is not None:
-        order.staff_notes = update_in.staff_notes
+        root_order.staff_notes = update_in.staff_notes
 
     if update_in.status:
         upper_status = update_in.status.upper()
@@ -358,7 +439,7 @@ def update_tailor_order(
                 error_code="TAILOR_PAYMENT_REQUIRED",
             )
 
-        if upper_status == "READY" and order.status not in {
+        if upper_status == "READY" and root_order.status not in {
             "PAID",
             "CONFIRMED",
             "MEASURING",
@@ -370,39 +451,45 @@ def update_tailor_order(
                 error_code="TAILOR_INVALID_STATUS_TRANSITION",
             )
 
-        if upper_status == "SHIPPING" and order.status not in {"READY", "SHIPPING"}:
+        if upper_status == "SHIPPING" and root_order.status not in {"READY", "SHIPPING"}:
             raise BadRequestException(
                 message="Chỉ có thể giao hàng sau khi trang phục đã may hoàn thành (READY).",
                 error_code="TAILOR_NOT_READY_FOR_SHIPPING",
             )
 
-        if upper_status == "DELIVERED" and order.status not in {"READY", "SHIPPING", "DELIVERED"}:
+        if upper_status == "DELIVERED" and root_order.status not in {"READY", "SHIPPING", "DELIVERED"}:
             raise BadRequestException(
                 message="Chỉ có thể xác nhận đã giao hàng khi trang phục đã may xong (READY) hoặc đang giao (SHIPPING).",
                 error_code="TAILOR_NOT_READY_FOR_DELIVERY",
             )
 
         if upper_status == "PAID":
-            if float(order.total_amount or 0) <= 0:
+            if float(root_order.total_amount or 0) <= 0:
                 raise BadRequestException(
                     message="Đơn may đo chưa có giá trang phục để xác nhận đã thanh toán.",
                     error_code="TAILOR_PRICE_NOT_SET",
                 )
-            order.payment_status = "PAID"
-            if not order.paid_at:
-                order.paid_at = datetime.now(timezone.utc)
-            order.deposit_amount = float(order.total_amount)
-            order.deposit_status = "DEPOSITED"
-        elif upper_status == "SHIPPING" and not order.shipped_at:
-            order.shipped_at = datetime.now(timezone.utc)
-        elif upper_status == "DELIVERED" and not order.delivered_at:
-            order.delivered_at = datetime.now(timezone.utc)
+            full_payment = _get_or_create_tailor_payment(root_order, payment_type="FULL")
+            full_payment.amount = float(root_order.total_amount)
+            full_payment.status = "PAID"
+            if not full_payment.paid_at:
+                full_payment.paid_at = datetime.now(timezone.utc)
+        elif upper_status == "SHIPPING":
+            shipment = _get_or_create_shipment(root_order)
+            shipment.status = "SHIPPING"
+            if not shipment.shipped_at:
+                shipment.shipped_at = datetime.now(timezone.utc)
+        elif upper_status == "DELIVERED":
+            shipment = _get_or_create_shipment(root_order)
+            shipment.status = "DELIVERED"
+            if not shipment.delivered_at:
+                shipment.delivered_at = datetime.now(timezone.utc)
 
-        order.status = upper_status
+        root_order.status = upper_status
 
+    root_order.updated_at = datetime.now(timezone.utc)
     db.commit()
-    db.refresh(order)
-    return order
+    return get_tailor_order_by_id(db, order.id)  # type: ignore[return-value]
 
 
 def cancel_tailor_order(
@@ -412,35 +499,37 @@ def cancel_tailor_order(
     is_staff_or_admin: bool = False,
 ) -> TailorOrder:
     """Hủy đơn may đo (khách chỉ được hủy trước khi xưởng tiến hành may)."""
-    if not is_staff_or_admin and order.user_id != user_id:
+    root_order = order.order
+
+    if not is_staff_or_admin and root_order.user_id != user_id:
         raise ForbiddenException(
             message="Bạn không có quyền thao tác trên đơn may đo này.",
             error_code="INSUFFICIENT_PERMISSIONS",
         )
 
-    if order.status == "CANCELLED":
+    if root_order.status == "CANCELLED":
         raise BadRequestException(
             message="Đơn may đo này đã được hủy trước đó.",
             error_code="TAILOR_ORDER_ALREADY_CANCELLED",
         )
 
-    if order.status == "DELIVERED":
+    if root_order.status == "DELIVERED":
         raise BadRequestException(
             message="Đơn may đo đã giao hoàn tất, không thể hủy.",
             error_code="TAILOR_ORDER_ALREADY_DELIVERED",
         )
 
-    if order.status not in {"PENDING_PAYMENT", "PENDING_CONFIRMATION", "PAID"} and not is_staff_or_admin:
+    if root_order.status not in {"PENDING_PAYMENT", "PENDING_CONFIRMATION", "PAID"} and not is_staff_or_admin:
         raise BadRequestException(
             message="Đơn may đo đang được tiến hành may hoặc giao hàng, không thể tự hủy. Vui lòng liên hệ nhân viên tư vấn.",
             error_code="TAILOR_ORDER_CANNOT_BE_CANCELLED",
         )
 
-    if order.payment_status == "PAID":
-        order.payment_status = "REFUNDED"
-        order.deposit_status = "REFUNDED"
+    for pay in root_order.payments:
+        if pay.status == "PAID":
+            pay.status = "REFUNDED"
 
-    order.status = "CANCELLED"
+    root_order.status = "CANCELLED"
+    root_order.updated_at = datetime.now(timezone.utc)
     db.commit()
-    db.refresh(order)
-    return order
+    return get_tailor_order_by_id(db, order.id)  # type: ignore[return-value]

@@ -16,9 +16,10 @@ from app.cart.schemas import (
 )
 from app.categories.models import ProductCategoryLink
 from app.core.exceptions import BadRequestException, NotFoundException
-from app.orders.models import Order, OrderItem
+from app.orders.models import Order, OrderItem, Payment
 from app.orders.services import (
     generate_order_code,
+    get_order_by_id,
     resolve_order_contact_info,
     validate_payment_method,
 )
@@ -97,9 +98,11 @@ def _get_sellable_stock(db: Session | None, product: Product) -> tuple[int, int]
 
     active_bookings = list(
         db.execute(
-            select(RentalBooking.start_date, RentalBooking.end_date).where(
+            select(RentalBooking.start_date, RentalBooking.end_date)
+            .join(Order, RentalBooking.order_id == Order.id)
+            .where(
                 RentalBooking.product_id == product.id,
-                RentalBooking.status.in_(["CONFIRMED", "ACTIVE"]),
+                Order.status.in_(["CONFIRMED", "ACTIVE"]),
                 RentalBooking.end_date >= date.today(),
             )
         ).all()
@@ -502,6 +505,7 @@ def checkout_cart(
             )
         )
 
+    final_total = round(total_amount, 2)
     order = Order(
         user_id=user_id,
         order_code=generate_order_code(),
@@ -509,12 +513,18 @@ def checkout_cart(
         customer_phone=customer_phone,
         shipping_address=shipping_address,
         order_type="BUY",
-        total_amount=round(total_amount, 2),
-        payment_method=payment_method_upper,
-        payment_status="PENDING",
+        total_amount=final_total,
         status="PENDING",
         notes=payload.notes,
         items=order_items,
+        payments=[
+            Payment(
+                payment_type="FULL",
+                method=payment_method_upper,
+                amount=final_total,
+                status="PENDING",
+            )
+        ],
     )
     db.add(order)
 
@@ -523,5 +533,4 @@ def checkout_cart(
     _touch_cart(cart)
 
     db.commit()
-    db.refresh(order)
-    return order
+    return get_order_by_id(db, order.id)  # type: ignore[return-value]

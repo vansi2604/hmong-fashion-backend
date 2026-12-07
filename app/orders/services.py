@@ -1,16 +1,15 @@
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import List, Optional
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.auth.models import User
 from app.core.exceptions import (
     BadRequestException,
     ForbiddenException,
-    NotFoundException,
 )
-from app.orders.models import Order
+from app.orders.models import Order, Payment, Shipment
 from app.orders.schemas import OrderCreate, OrderUpdateStatus
 from app.products.models import Product
 
@@ -25,7 +24,7 @@ def generate_order_code() -> str:
 VALID_ORDER_TYPES = {"BUY", "RENT", "TAILOR"}
 VALID_PAYMENT_METHODS = {"COD", "BANK_TRANSFER", "VNPAY"}
 VALID_ORDER_STATUSES = {"PENDING", "CONFIRMED", "PROCESSING", "SHIPPED", "COMPLETED", "CANCELLED"}
-VALID_PAYMENT_STATUSES = {"PENDING", "PAID", "FAILED", "REFUNDED"}
+VALID_PAYMENT_STATUSES = {"PENDING", "UNPAID", "PENDING_VERIFICATION", "PAID", "FAILED", "REFUNDED"}
 
 
 def validate_payment_method(payment_method: str) -> str:
@@ -37,6 +36,14 @@ def validate_payment_method(payment_method: str) -> str:
             error_code="INVALID_PAYMENT_METHOD",
         )
     return payment_method_upper
+
+
+def _order_load_options():
+    return (
+        selectinload(Order.items),
+        selectinload(Order.payments),
+        selectinload(Order.shipment),
+    )
 
 
 def resolve_order_contact_info(
@@ -79,7 +86,7 @@ def create_order(
     order_in: OrderCreate,
     user_id: Optional[int] = None,
 ) -> Order:
-    """Tạo đơn hàng mới (liên kết với tài khoản người dùng để có thông tin liên lạc)."""
+    """Tạo đơn hàng mới kèm bản ghi thanh toán chuẩn hóa trong `payments`."""
     order_type_upper = order_in.order_type.upper()
     if order_type_upper not in VALID_ORDER_TYPES:
         raise BadRequestException(
@@ -104,15 +111,20 @@ def create_order(
         shipping_address=shipping_address,
         order_type=order_type_upper,
         total_amount=order_in.total_amount,
-        payment_method=payment_method_upper,
-        payment_status="PENDING",
         status="PENDING",
         notes=order_in.notes,
+        payments=[
+            Payment(
+                payment_type="FULL",
+                method=payment_method_upper,
+                amount=order_in.total_amount,
+                status="PENDING",
+            )
+        ],
     )
     db.add(order)
     db.commit()
-    db.refresh(order)
-    return order
+    return get_order_by_id(db, order.id)  # type: ignore[return-value]
 
 
 def get_orders(
@@ -124,7 +136,7 @@ def get_orders(
     limit: int = 50,
 ) -> List[Order]:
     """Lấy danh sách đơn hàng."""
-    stmt = select(Order)
+    stmt = select(Order).options(*_order_load_options())
     if user_id:
         stmt = stmt.where(Order.user_id == user_id)
     if order_type:
@@ -137,12 +149,13 @@ def get_orders(
 
 def get_order_by_id(db: Session, order_id: int) -> Optional[Order]:
     """Tìm đơn hàng theo ID."""
-    return db.get(Order, order_id)
+    stmt = select(Order).options(*_order_load_options()).where(Order.id == order_id)
+    return db.scalar(stmt)
 
 
 def get_order_by_code(db: Session, order_code: str) -> Optional[Order]:
     """Tìm đơn hàng theo mã đơn."""
-    stmt = select(Order).where(Order.order_code == order_code)
+    stmt = select(Order).options(*_order_load_options()).where(Order.order_code == order_code)
     return db.scalar(stmt)
 
 
@@ -156,8 +169,14 @@ def _restore_buy_order_stock(db: Session, order: Order) -> None:
                     product.stock = int(product.stock or 0) + int(item.quantity or 0)
 
 
+def _ensure_shipment(order: Order) -> Shipment:
+    if order.shipment is None:
+        order.shipment = Shipment(order_id=order.id, status="PENDING")
+    return order.shipment
+
+
 def update_order(db: Session, order: Order, update_in: OrderUpdateStatus) -> Order:
-    """Cập nhật trạng thái xử lý hoặc trạng thái thanh toán."""
+    """Cập nhật trạng thái xử lý, thanh toán và vận chuyển cho đơn hàng."""
     if update_in.status:
         upper_st = update_in.status.upper()
         if upper_st not in VALID_ORDER_STATUSES:
@@ -172,6 +191,15 @@ def update_order(db: Session, order: Order, update_in: OrderUpdateStatus) -> Ord
             )
         if upper_st == "CANCELLED" and order.status != "CANCELLED":
             _restore_buy_order_stock(db, order)
+        if upper_st == "SHIPPED":
+            ship = _ensure_shipment(order)
+            ship.status = "SHIPPING"
+            if not ship.shipped_at:
+                ship.shipped_at = datetime.now(timezone.utc)
+        elif upper_st == "COMPLETED" and order.shipment is not None:
+            order.shipment.status = "DELIVERED"
+            if not order.shipment.delivered_at:
+                order.shipment.delivered_at = datetime.now(timezone.utc)
         order.status = upper_st
 
     if update_in.payment_status:
@@ -181,11 +209,33 @@ def update_order(db: Session, order: Order, update_in: OrderUpdateStatus) -> Ord
                 message=f"Trạng thái thanh toán '{update_in.payment_status}' không hợp lệ. Cho phép: {', '.join(sorted(VALID_PAYMENT_STATUSES))}",
                 error_code="INVALID_PAYMENT_STATUS",
             )
-        order.payment_status = upper_pay
+        pay = order.primary_payment
+        if pay is None:
+            pay = Payment(
+                order_id=order.id,
+                payment_type="FULL",
+                method="COD",
+                amount=order.total_amount,
+                status=upper_pay,
+            )
+            order.payments.append(pay)
+        else:
+            pay.status = upper_pay
+        if upper_pay == "PAID" and not pay.paid_at:
+            pay.paid_at = datetime.now(timezone.utc)
+
+    if update_in.shipping_carrier is not None or update_in.tracking_code is not None:
+        ship = _ensure_shipment(order)
+        if update_in.shipping_carrier is not None:
+            ship.carrier = update_in.shipping_carrier
+        if update_in.tracking_code is not None:
+            ship.tracking_code = update_in.tracking_code
+
+    if update_in.staff_notes is not None:
+        order.staff_notes = update_in.staff_notes
 
     db.commit()
-    db.refresh(order)
-    return order
+    return get_order_by_id(db, order.id)  # type: ignore[return-value]
 
 
 def cancel_order(
@@ -223,5 +273,4 @@ def cancel_order(
 
     order.status = "CANCELLED"
     db.commit()
-    db.refresh(order)
-    return order
+    return get_order_by_id(db, order.id)  # type: ignore[return-value]

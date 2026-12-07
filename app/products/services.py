@@ -373,11 +373,14 @@ def hard_delete_product(db: Session, product: Product) -> None:
     """Xóa vĩnh viễn (Hard delete) sản phẩm và các ảnh liên quan khỏi cơ sở dữ liệu."""
     # Kiểm tra xem sản phẩm có lịch thuê đang hoạt động không
     try:
+        from app.orders.models import Order
         from app.rentals.models import RentalBooking
         active_rental = db.scalar(
-            select(RentalBooking).where(
+            select(RentalBooking)
+            .join(Order, RentalBooking.order_id == Order.id)
+            .where(
                 RentalBooking.product_id == product.id,
-                RentalBooking.status.in_(["PENDING", "CONFIRMED", "ACTIVE", "PICKED_UP"]),
+                Order.status.in_(["PENDING", "CONFIRMED", "ACTIVE", "PICKED_UP"]),
             )
         )
         if active_rental:

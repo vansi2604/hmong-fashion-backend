@@ -1,8 +1,8 @@
 import uuid
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from typing import List, Optional
 from sqlalchemy import and_, func, select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.auth.models import User
 from app.categories.models import ProductCategoryLink
@@ -14,6 +14,7 @@ from app.core.exceptions import (
     NotFoundException,
 )
 from app.core.redis import get_redis
+from app.orders.models import Order, Payment
 from app.products.models import Product
 from app.rentals.models import RentalBooking
 from app.rentals.schemas import RentalBookingCreate, RentalBookingUpdateStatus
@@ -46,6 +47,36 @@ def generate_rental_code() -> str:
     return f"RENT-{date_str}-{short_uuid}"
 
 
+def _rental_load_options():
+    return (joinedload(RentalBooking.order).selectinload(Order.payments),)
+
+
+def _sync_rental_deposit_payment(order: Order, deposit_amount: float, deposit_status: str) -> None:
+    """Đồng bộ trạng thái tiền cọc thuê đồ vào bảng `payments` dùng chung."""
+    pay_status = "PENDING"
+    if deposit_status == "DEPOSITED":
+        pay_status = "PAID"
+    elif deposit_status == "REFUNDED":
+        pay_status = "REFUNDED"
+
+    dep_payment = order.deposit_payment
+    if dep_payment is None:
+        dep_payment = Payment(
+            order_id=order.id,
+            payment_type="DEPOSIT",
+            method="BANK_TRANSFER",
+            amount=float(deposit_amount or 0.0),
+            status=pay_status,
+            paid_at=datetime.now(timezone.utc) if pay_status == "PAID" else None,
+        )
+        order.payments.append(dep_payment)
+    else:
+        dep_payment.amount = float(deposit_amount or 0.0)
+        dep_payment.status = pay_status
+        if pay_status == "PAID" and not dep_payment.paid_at:
+            dep_payment.paid_at = datetime.now(timezone.utc)
+
+
 def check_rental_overlap(
     db: Session,
     product_id: int,
@@ -62,14 +93,19 @@ def check_rental_overlap(
         return True
     conditions = [
         RentalBooking.product_id == product_id,
-        RentalBooking.status.in_(["PENDING", "CONFIRMED", "ACTIVE"]),
+        Order.status.in_(["PENDING", "CONFIRMED", "ACTIVE"]),
         RentalBooking.start_date <= end_date,
         RentalBooking.end_date >= start_date,
     ]
     if exclude_booking_id is not None:
         conditions.append(RentalBooking.id != exclude_booking_id)
     overlapping_count = int(
-        db.scalar(select(func.count(RentalBooking.id)).where(and_(*conditions))) or 0
+        db.scalar(
+            select(func.count(RentalBooking.id))
+            .join(Order, RentalBooking.order_id == Order.id)
+            .where(and_(*conditions))
+        )
+        or 0
     )
     return overlapping_count >= capacity
 
@@ -83,11 +119,10 @@ def acquire_rental_hold(
     """Attempts to place a temporary Redis lock/hold for reserving a slot during checkout."""
     redis = get_redis()
     if not redis:
-        return True  # Redis not available, fall back to DB checks
+        return True
 
     effective_ttl = ttl_seconds or settings.rental_hold_ttl_seconds
     lock_key = f"rental:hold:{product_id}:{start_date}:{end_date}"
-    # SET NX with expiry
     try:
         acquired = redis.set(lock_key, "locked", nx=True, ex=effective_ttl)
         return bool(acquired)
@@ -111,13 +146,12 @@ def create_rental_booking(
     booking_in: RentalBookingCreate,
     user_id: Optional[int] = None,
 ) -> RentalBooking:
-    """Tạo đơn thuê trang phục mới (kèm xác thực sản phẩm thuộc danh mục cho thuê)."""
-    # 1. Kiểm tra sản phẩm tồn tại & thuộc danh mục FOR_RENT
+    """Tạo đơn thuê trang phục mới gắn với bảng gốc `orders` và bảng `payments`."""
     product = get_rentable_product(db, booking_in.product_id)
 
-    # 2. Xử lý thông tin người đặt
     customer_name = booking_in.customer_name
     customer_phone = booking_in.customer_phone
+    customer_address: Optional[str] = None
 
     if user_id:
         user = db.get(User, user_id)
@@ -130,6 +164,8 @@ def create_rental_booking(
                 )
             if not customer_phone:
                 customer_phone = user.phone
+            if user.profile:
+                customer_address = user.profile.address
 
     if not customer_name or not customer_phone:
         raise BadRequestException(
@@ -137,31 +173,40 @@ def create_rental_booking(
             error_code="MISSING_CONTACT_INFO",
         )
 
-    # 3. Tính toán tổng giá thuê
     days = (booking_in.end_date - booking_in.start_date).days + 1
     total_price = (
         booking_in.total_price
         if (booking_in.total_price and booking_in.total_price > 0)
         else float(days * product.rental_price_per_day)
     )
+    deposit_amount = float(booking_in.deposit_amount or 0.0)
 
-    booking = RentalBooking(
-        booking_code=generate_rental_code(),
+    order = Order(
+        order_code=generate_rental_code(),
         user_id=user_id,
-        product_id=booking_in.product_id,
+        order_type="RENT",
         customer_name=customer_name,
         customer_phone=customer_phone,
-        start_date=booking_in.start_date,
-        end_date=booking_in.end_date,
-        total_price=total_price,
-        deposit_amount=booking_in.deposit_amount or 0.0,
-        deposit_status="PENDING_DEPOSIT",
+        shipping_address=customer_address,
+        total_amount=total_price,
         status="PENDING",
     )
+    db.add(order)
+    db.flush()
+
+    booking = RentalBooking(
+        order_id=order.id,
+        product_id=booking_in.product_id,
+        start_date=booking_in.start_date,
+        end_date=booking_in.end_date,
+        deposit_amount=deposit_amount,
+        deposit_status="PENDING_DEPOSIT",
+    )
     db.add(booking)
+    _sync_rental_deposit_payment(order, deposit_amount=deposit_amount, deposit_status="PENDING_DEPOSIT")
+
     db.commit()
-    db.refresh(booking)
-    return booking
+    return get_rental_booking_by_id(db, booking.id)  # type: ignore[return-value]
 
 
 def get_rental_bookings(
@@ -174,27 +219,41 @@ def get_rental_bookings(
     limit: int = 50,
 ) -> List[RentalBooking]:
     """Retrieves list of rental bookings with filters."""
-    stmt = select(RentalBooking)
+    stmt = (
+        select(RentalBooking)
+        .join(Order, RentalBooking.order_id == Order.id)
+        .options(*_rental_load_options())
+    )
     if user_id is not None:
-        stmt = stmt.where(RentalBooking.user_id == user_id)
+        stmt = stmt.where(Order.user_id == user_id)
     if product_id is not None:
         stmt = stmt.where(RentalBooking.product_id == product_id)
     if order_status is not None:
-        stmt = stmt.where(RentalBooking.status == order_status.upper())
+        stmt = stmt.where(Order.status == order_status.upper())
     if customer_phone is not None:
-        stmt = stmt.where(RentalBooking.customer_phone == customer_phone)
+        stmt = stmt.where(Order.customer_phone == customer_phone)
     stmt = stmt.order_by(RentalBooking.id.desc()).offset(skip).limit(limit)
     return list(db.scalars(stmt).all())
 
 
 def get_rental_booking_by_id(db: Session, booking_id: int) -> Optional[RentalBooking]:
     """Tìm đơn thuê trang phục theo ID."""
-    return db.get(RentalBooking, booking_id)
+    stmt = (
+        select(RentalBooking)
+        .options(*_rental_load_options())
+        .where(RentalBooking.id == booking_id)
+    )
+    return db.scalar(stmt)
 
 
 def get_rental_booking_by_code(db: Session, booking_code: str) -> Optional[RentalBooking]:
     """Tìm đơn thuê trang phục theo mã đơn (cho tra cứu công khai)."""
-    stmt = select(RentalBooking).where(RentalBooking.booking_code == booking_code)
+    stmt = (
+        select(RentalBooking)
+        .join(Order, RentalBooking.order_id == Order.id)
+        .options(*_rental_load_options())
+        .where(Order.order_code == booking_code)
+    )
     return db.scalar(stmt)
 
 
@@ -208,6 +267,8 @@ def update_rental_booking(
     update_in: RentalBookingUpdateStatus,
 ) -> RentalBooking:
     """Cập nhật trạng thái đơn thuê, tiền cọc và ghi chú của nhân viên."""
+    order = booking.order
+
     if update_in.status:
         upper_st = update_in.status.upper()
         if upper_st not in VALID_RENTAL_STATUSES:
@@ -215,7 +276,7 @@ def update_rental_booking(
                 message=f"Trạng thái '{update_in.status}' không hợp lệ. Cho phép: {', '.join(sorted(VALID_RENTAL_STATUSES))}",
                 error_code="INVALID_STATUS",
             )
-        if upper_st in {"CONFIRMED", "ACTIVE"} and booking.status not in {"CONFIRMED", "ACTIVE"}:
+        if upper_st in {"CONFIRMED", "ACTIVE"} and order.status not in {"CONFIRMED", "ACTIVE"}:
             product = get_rentable_product(db, booking.product_id)
             if int(product.stock or 0) <= 0:
                 raise ConflictException(
@@ -233,7 +294,7 @@ def update_rental_booking(
                     message="Khoảng ngày này đã hết số lượng trang phục khả dụng để xác nhận thêm lịch thuê.",
                     error_code="RENTAL_SCHEDULE_CONFLICT",
                 )
-        booking.status = upper_st
+        order.status = upper_st
 
     if update_in.deposit_status:
         upper_dep = update_in.deposit_status.upper()
@@ -249,12 +310,19 @@ def update_rental_booking(
         if booking.deposit_amount > 0 and not update_in.deposit_status:
             booking.deposit_status = "DEPOSITED"
 
-    if update_in.staff_notes is not None:
-        booking.staff_notes = update_in.staff_notes
+    if update_in.deposit_status is not None or update_in.deposit_amount is not None:
+        _sync_rental_deposit_payment(
+            order,
+            deposit_amount=booking.deposit_amount,
+            deposit_status=booking.deposit_status,
+        )
 
+    if update_in.staff_notes is not None:
+        order.staff_notes = update_in.staff_notes
+
+    order.updated_at = datetime.now(timezone.utc)
     db.commit()
-    db.refresh(booking)
-    return booking
+    return get_rental_booking_by_id(db, booking.id)  # type: ignore[return-value]
 
 
 def cancel_rental_booking(
@@ -264,19 +332,21 @@ def cancel_rental_booking(
     is_staff_or_admin: bool = False,
 ) -> RentalBooking:
     """Hủy lịch thuê trang phục."""
-    if not is_staff_or_admin and booking.user_id != user_id:
+    order = booking.order
+
+    if not is_staff_or_admin and order.user_id != user_id:
         raise ForbiddenException(
             message="Bạn không có quyền thao tác trên đơn thuê này.",
             error_code="INSUFFICIENT_PERMISSIONS",
         )
 
-    if booking.status not in ["PENDING"] and not is_staff_or_admin:
+    if order.status not in ["PENDING"] and not is_staff_or_admin:
         raise BadRequestException(
             message="Đơn thuê đã được xác nhận hoặc đang hoạt động, không thể tự hủy. Vui lòng liên hệ nhân viên.",
             error_code="RENTAL_CANNOT_BE_CANCELLED",
         )
 
-    booking.status = "CANCELLED"
+    order.status = "CANCELLED"
+    order.updated_at = datetime.now(timezone.utc)
     db.commit()
-    db.refresh(booking)
-    return booking
+    return get_rental_booking_by_id(db, booking.id)  # type: ignore[return-value]

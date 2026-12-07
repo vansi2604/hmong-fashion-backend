@@ -1,15 +1,38 @@
 import json
+import threading
+import time
 from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import ConflictException
+from app.core.exceptions import BadRequestException, ConflictException
 from app.settings.models import SiteSetting
-from app.settings.schemas import SiteSettingCreate, SiteSettingUpdate
+from app.settings.schemas import (
+    SiteSettingCreate,
+    SiteSettingUpdate,
+    validate_setting_value_for_type,
+)
 
 _PRIVATE_KEY_PREFIXES = ("secret_", "private_", "internal_")
+_PUBLIC_CACHE_TTL_SECONDS = 30.0
+_public_cache_lock = threading.Lock()
+_public_cache: dict[str, tuple[float, dict[str, Any], datetime | None]] = {}
+
+
+def _get_cache_key(db: Session) -> str:
+    bind = db.get_bind()
+    return str(getattr(bind, "url", "default"))
+
+
+def invalidate_public_settings_cache(db: Session | None = None) -> None:
+    """Xóa cache cấu hình public sau khi Admin cập nhật DB."""
+    with _public_cache_lock:
+        if db is None:
+            _public_cache.clear()
+        else:
+            _public_cache.pop(_get_cache_key(db), None)
 
 
 def get_site_settings(
@@ -64,6 +87,7 @@ def create_site_setting(db: Session, setting_in: SiteSettingCreate) -> SiteSetti
     db.add(setting)
     db.commit()
     db.refresh(setting)
+    invalidate_public_settings_cache(db)
     return setting
 
 
@@ -84,12 +108,23 @@ def update_site_setting(
                 error_code="SETTING_KEY_ALREADY_EXISTS",
             )
 
+    effective_type = update_data.get("setting_type", setting.setting_type)
+    effective_value = update_data.get("setting_value", setting.setting_value)
+    try:
+        validate_setting_value_for_type(effective_type, effective_value)
+    except ValueError as exc:
+        raise BadRequestException(
+            message=str(exc),
+            error_code="INVALID_SETTING_VALUE",
+        ) from exc
+
     for field, value in update_data.items():
         setattr(setting, field, value)
 
     setting.updated_at = datetime.now(UTC)
     db.commit()
     db.refresh(setting)
+    invalidate_public_settings_cache(db)
     return setting
 
 
@@ -128,6 +163,7 @@ def bulk_upsert_site_settings(
     db.commit()
     for row in saved_rows:
         db.refresh(row)
+    invalidate_public_settings_cache(db)
     return saved_rows
 
 
@@ -163,6 +199,13 @@ def _parse_public_setting_value(setting: SiteSetting) -> Any:
 
 def get_public_site_settings(db: Session) -> tuple[dict[str, Any], datetime | None]:
     """Trả về cấu hình hiển thị công khai (chỉ đọc) để website áp dụng cài đặt từ DB."""
+    cache_key = _get_cache_key(db)
+    now_monotonic = time.monotonic()
+    with _public_cache_lock:
+        cached = _public_cache.get(cache_key)
+        if cached and (now_monotonic - cached[0]) < _PUBLIC_CACHE_TTL_SECONDS:
+            return dict(cached[1]), cached[2]
+
     rows = list(db.scalars(select(SiteSetting).order_by(SiteSetting.id.asc())).all())
     result: dict[str, Any] = {}
     latest_updated_at: datetime | None = None
@@ -175,6 +218,9 @@ def get_public_site_settings(db: Session) -> tuple[dict[str, Any], datetime | No
         if row.updated_at and (latest_updated_at is None or row.updated_at > latest_updated_at):
             latest_updated_at = row.updated_at
 
+    with _public_cache_lock:
+        _public_cache[cache_key] = (now_monotonic, dict(result), latest_updated_at)
+
     return result, latest_updated_at
 
 
@@ -182,3 +228,4 @@ def delete_site_setting(db: Session, setting: SiteSetting) -> None:
     """Xóa biến cài đặt khỏi cơ sở dữ liệu."""
     db.delete(setting)
     db.commit()
+    invalidate_public_settings_cache(db)

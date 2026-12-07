@@ -1,26 +1,27 @@
-from datetime import datetime, timezone
-from typing import Optional
-from sqlalchemy import DateTime, Float, ForeignKey, Integer, JSON, String, Text
-from sqlalchemy.orm import Mapped, mapped_column
+from datetime import datetime
+from typing import TYPE_CHECKING, Optional
+from sqlalchemy import ForeignKey, Integer, JSON, String
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.core.database import Base
+
+if TYPE_CHECKING:
+    from app.orders.models import Order, Payment, Shipment
+    from app.products.models import Product
 
 
 class TailorOrder(Base):
+    """Chi tiết mở rộng 1-1 cho đơn may đo theo yêu cầu (gắn với bảng gốc `orders`)."""
+
     __tablename__ = "tailor_orders"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
-    order_code: Mapped[str] = mapped_column(String(50), unique=True, index=True, nullable=False)
-    user_id: Mapped[Optional[int]] = mapped_column(
+    order_id: Mapped[int] = mapped_column(
         Integer,
-        ForeignKey("users.id", ondelete="SET NULL"),
-        nullable=True,
+        ForeignKey("orders.id", ondelete="CASCADE"),
+        unique=True,
+        nullable=False,
         index=True,
     )
-    customer_name: Mapped[str] = mapped_column(String(100), nullable=False)
-    customer_phone: Mapped[str] = mapped_column(String(20), nullable=False)
-    customer_address: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
-
-    # Liên kết sản phẩm may theo yêu cầu (tùy chọn để tương thích mẫu riêng ngoài catalog)
     product_id: Mapped[Optional[int]] = mapped_column(
         Integer,
         ForeignKey("products.id", ondelete="SET NULL"),
@@ -28,47 +29,140 @@ class TailorOrder(Base):
         index=True,
     )
     product_name: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
-
-    # Mã hoặc tên mẫu thiết kế khách chọn may
     design_code: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
     design_image_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
-    
-    # Số đo dạng JSON (chiều cao, cân nặng, ngực, eo, mông, vai, tay...)
     measurements: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
-    
-    notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    total_amount: Mapped[float] = mapped_column(Float, default=0.0)
-    estimated_price: Mapped[float] = mapped_column(Float, default=0.0)
 
-    # Thanh toán trước giá trang phục trước khi may
-    payment_method: Mapped[str] = mapped_column(String(30), default="BANK_TRANSFER")  # BANK_TRANSFER, VNPAY
-    payment_status: Mapped[str] = mapped_column(String(30), default="UNPAID", index=True)  # UNPAID, PENDING_VERIFICATION, PAID, REFUNDED
-    payment_proof_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
-    payment_note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    paid_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    order: Mapped["Order"] = relationship("Order", back_populates="tailor_order", lazy="joined")
+    product: Mapped[Optional["Product"]] = relationship("Product")
 
-    # Tiền cọc & trạng thái cọc (giữ tương thích ngược)
-    deposit_amount: Mapped[float] = mapped_column(Float, default=0.0)
-    deposit_status: Mapped[str] = mapped_column(String(30), default="PENDING_DEPOSIT", index=True)  # PENDING_DEPOSIT, DEPOSITED, REFUNDED
-    
-    # Trạng thái quy trình: PENDING_PAYMENT -> PAID -> MEASURING -> IN_PROGRESS -> READY -> SHIPPING -> DELIVERED / CANCELLED
-    status: Mapped[str] = mapped_column(String(30), default="PENDING_PAYMENT", index=True)
+    @property
+    def _primary_payment(self) -> Optional["Payment"]:
+        return self.order.primary_payment if self.order else None
 
-    # Giao hàng sau khi may hoàn thành
-    shipping_carrier: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
-    tracking_code: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
-    shipped_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
-    delivered_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
-    
-    # Ghi chú của nhân viên sau khi xác nhận thanh toán / tiến độ may
-    staff_notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime,
-        default=lambda: datetime.now(timezone.utc),
-    )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime,
-        default=lambda: datetime.now(timezone.utc),
-        onupdate=lambda: datetime.now(timezone.utc),
-    )
+    @property
+    def _deposit_payment(self) -> Optional["Payment"]:
+        return self.order.deposit_payment if self.order else None
+
+    @property
+    def _shipment(self) -> Optional["Shipment"]:
+        return self.order.shipment if self.order else None
+
+    @property
+    def order_code(self) -> str:
+        return self.order.order_code if self.order else ""
+
+    @property
+    def user_id(self) -> Optional[int]:
+        return self.order.user_id if self.order else None
+
+    @property
+    def customer_name(self) -> str:
+        return self.order.customer_name if self.order else ""
+
+    @property
+    def customer_phone(self) -> str:
+        return self.order.customer_phone if self.order else ""
+
+    @property
+    def customer_address(self) -> Optional[str]:
+        return self.order.shipping_address if self.order else None
+
+    @property
+    def notes(self) -> Optional[str]:
+        return self.order.notes if self.order else None
+
+    @property
+    def total_amount(self) -> float:
+        return float(self.order.total_amount) if self.order else 0.0
+
+    @property
+    def estimated_price(self) -> float:
+        return float(self.order.total_amount) if self.order else 0.0
+
+    @property
+    def payment_method(self) -> str:
+        pay = self._primary_payment
+        return pay.method if pay else "BANK_TRANSFER"
+
+    @property
+    def payment_status(self) -> str:
+        pay = self._primary_payment
+        return pay.status if pay else "UNPAID"
+
+    @property
+    def payment_proof_url(self) -> Optional[str]:
+        pay = self._primary_payment
+        return pay.proof_url if pay else None
+
+    @property
+    def payment_note(self) -> Optional[str]:
+        pay = self._primary_payment
+        return pay.note if pay else None
+
+    @property
+    def paid_at(self) -> Optional[datetime]:
+        pay = self._primary_payment
+        return pay.paid_at if pay else None
+
+    @property
+    def deposit_amount(self) -> float:
+        dep = self._deposit_payment
+        if dep is not None:
+            return float(dep.amount or 0.0)
+        pay = self._primary_payment
+        if pay and pay.status in {"PAID", "REFUNDED"}:
+            return float(pay.amount or 0.0)
+        return 0.0
+
+    @property
+    def deposit_status(self) -> str:
+        dep = self._deposit_payment
+        if dep is not None:
+            if dep.status == "PAID":
+                return "DEPOSITED"
+            if dep.status == "REFUNDED":
+                return "REFUNDED"
+            return "PENDING_DEPOSIT"
+        pay = self._primary_payment
+        if pay and pay.status == "PAID":
+            return "DEPOSITED"
+        if pay and pay.status == "REFUNDED":
+            return "REFUNDED"
+        return "PENDING_DEPOSIT"
+
+    @property
+    def status(self) -> str:
+        return self.order.status if self.order else "PENDING_PAYMENT"
+
+    @property
+    def shipping_carrier(self) -> Optional[str]:
+        ship = self._shipment
+        return ship.carrier if ship else None
+
+    @property
+    def tracking_code(self) -> Optional[str]:
+        ship = self._shipment
+        return ship.tracking_code if ship else None
+
+    @property
+    def shipped_at(self) -> Optional[datetime]:
+        ship = self._shipment
+        return ship.shipped_at if ship else None
+
+    @property
+    def delivered_at(self) -> Optional[datetime]:
+        ship = self._shipment
+        return ship.delivered_at if ship else None
+
+    @property
+    def staff_notes(self) -> Optional[str]:
+        return self.order.staff_notes if self.order else None
+
+    @property
+    def created_at(self) -> Optional[datetime]:
+        return self.order.created_at if self.order else None
+
+    @property
+    def updated_at(self) -> Optional[datetime]:
+        return self.order.updated_at if self.order else None

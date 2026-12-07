@@ -17,7 +17,7 @@ class SiteSetting(Base):
     setting_type: Mapped[str | None] = mapped_column(String(30), nullable=True, default="STRING")
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     updated_at: Mapped[datetime | None] = mapped_column(
-        DateTime,
+        DateTime(timezone=True),
         default=lambda: datetime.now(UTC),
         onupdate=lambda: datetime.now(UTC),
         nullable=True,

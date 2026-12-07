@@ -95,7 +95,7 @@ def _migrate_sqlite_products_category(target_engine) -> None:
 
 
 def init_db() -> None:
-    """Tự động khởi tạo bảng và migrate thêm cột mới cho SQLite khi dev."""
+    """Tự động khởi tạo bảng và migrate cột bổ sung nhẹ cho SQLite khi dev."""
     Base.metadata.create_all(bind=engine)
     if settings.database_url.startswith("sqlite"):
         _migrate_sqlite_products_category(engine)
@@ -110,73 +110,7 @@ def init_db() -> None:
                     if "media_type" not in cols:
                         conn.execute(text("ALTER TABLE media_files ADD COLUMN media_type VARCHAR(20) DEFAULT 'IMAGE'"))
 
-                # 2. Migrate orders (thêm user_id)
-                res_orders = conn.execute(text("PRAGMA table_info(orders)"))
-                order_cols = [row[1] for row in res_orders.fetchall()]
-                if order_cols and "user_id" not in order_cols:
-                    conn.execute(text("ALTER TABLE orders ADD COLUMN user_id INTEGER DEFAULT NULL"))
-
-                # 3. Migrate rental_bookings
-                res_rentals = conn.execute(text("PRAGMA table_info(rental_bookings)"))
-                rental_cols = [row[1] for row in res_rentals.fetchall()]
-                if rental_cols:
-                    if "user_id" not in rental_cols:
-                        conn.execute(text("ALTER TABLE rental_bookings ADD COLUMN user_id INTEGER DEFAULT NULL"))
-                    if "booking_code" not in rental_cols:
-                        conn.execute(text("ALTER TABLE rental_bookings ADD COLUMN booking_code VARCHAR(50) DEFAULT NULL"))
-                    if "deposit_status" not in rental_cols:
-                        conn.execute(text("ALTER TABLE rental_bookings ADD COLUMN deposit_status VARCHAR(30) DEFAULT 'PENDING_DEPOSIT'"))
-                    if "staff_notes" not in rental_cols:
-                        conn.execute(text("ALTER TABLE rental_bookings ADD COLUMN staff_notes TEXT DEFAULT NULL"))
-                    if "updated_at" not in rental_cols:
-                        conn.execute(text("ALTER TABLE rental_bookings ADD COLUMN updated_at DATETIME DEFAULT NULL"))
-
-                # 3. Migrate tailor_orders
-                res_tailors = conn.execute(text("PRAGMA table_info(tailor_orders)"))
-                tailor_cols = [row[1] for row in res_tailors.fetchall()]
-                if tailor_cols:
-                    if "order_code" not in tailor_cols:
-                        conn.execute(text("ALTER TABLE tailor_orders ADD COLUMN order_code VARCHAR(50) DEFAULT NULL"))
-                    if "user_id" not in tailor_cols:
-                        conn.execute(text("ALTER TABLE tailor_orders ADD COLUMN user_id INTEGER DEFAULT NULL"))
-                    if "product_id" not in tailor_cols:
-                        conn.execute(text("ALTER TABLE tailor_orders ADD COLUMN product_id INTEGER DEFAULT NULL"))
-                    if "product_name" not in tailor_cols:
-                        conn.execute(text("ALTER TABLE tailor_orders ADD COLUMN product_name VARCHAR(200) DEFAULT NULL"))
-                    if "customer_address" not in tailor_cols:
-                        conn.execute(text("ALTER TABLE tailor_orders ADD COLUMN customer_address VARCHAR(255) DEFAULT NULL"))
-                    if "design_image_url" not in tailor_cols:
-                        conn.execute(text("ALTER TABLE tailor_orders ADD COLUMN design_image_url VARCHAR(500) DEFAULT NULL"))
-                    if "total_amount" not in tailor_cols:
-                        conn.execute(text("ALTER TABLE tailor_orders ADD COLUMN total_amount FLOAT DEFAULT 0.0"))
-                    if "payment_method" not in tailor_cols:
-                        conn.execute(text("ALTER TABLE tailor_orders ADD COLUMN payment_method VARCHAR(30) DEFAULT 'BANK_TRANSFER'"))
-                    if "payment_status" not in tailor_cols:
-                        conn.execute(text("ALTER TABLE tailor_orders ADD COLUMN payment_status VARCHAR(30) DEFAULT 'UNPAID'"))
-                    if "payment_proof_url" not in tailor_cols:
-                        conn.execute(text("ALTER TABLE tailor_orders ADD COLUMN payment_proof_url VARCHAR(500) DEFAULT NULL"))
-                    if "payment_note" not in tailor_cols:
-                        conn.execute(text("ALTER TABLE tailor_orders ADD COLUMN payment_note TEXT DEFAULT NULL"))
-                    if "paid_at" not in tailor_cols:
-                        conn.execute(text("ALTER TABLE tailor_orders ADD COLUMN paid_at DATETIME DEFAULT NULL"))
-                    if "shipping_carrier" not in tailor_cols:
-                        conn.execute(text("ALTER TABLE tailor_orders ADD COLUMN shipping_carrier VARCHAR(100) DEFAULT NULL"))
-                    if "tracking_code" not in tailor_cols:
-                        conn.execute(text("ALTER TABLE tailor_orders ADD COLUMN tracking_code VARCHAR(100) DEFAULT NULL"))
-                    if "shipped_at" not in tailor_cols:
-                        conn.execute(text("ALTER TABLE tailor_orders ADD COLUMN shipped_at DATETIME DEFAULT NULL"))
-                    if "delivered_at" not in tailor_cols:
-                        conn.execute(text("ALTER TABLE tailor_orders ADD COLUMN delivered_at DATETIME DEFAULT NULL"))
-                    if "deposit_amount" not in tailor_cols:
-                        conn.execute(text("ALTER TABLE tailor_orders ADD COLUMN deposit_amount FLOAT DEFAULT 0.0"))
-                    if "deposit_status" not in tailor_cols:
-                        conn.execute(text("ALTER TABLE tailor_orders ADD COLUMN deposit_status VARCHAR(30) DEFAULT 'PENDING_DEPOSIT'"))
-                    if "staff_notes" not in tailor_cols:
-                        conn.execute(text("ALTER TABLE tailor_orders ADD COLUMN staff_notes TEXT DEFAULT NULL"))
-                    if "updated_at" not in tailor_cols:
-                        conn.execute(text("ALTER TABLE tailor_orders ADD COLUMN updated_at DATETIME DEFAULT NULL"))
-
-                # 4. Migrate product_categories (thêm is_system)
+                # 2. Migrate product_categories (thêm is_system)
                 res_cats = conn.execute(text("PRAGMA table_info(product_categories)"))
                 cat_cols = [row[1] for row in res_cats.fetchall()]
                 if cat_cols and "is_system" not in cat_cols:

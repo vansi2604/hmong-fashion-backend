@@ -396,3 +396,71 @@ def test_site_settings_bulk_upsert_and_public_read(settings_client):
     res_public_post = client.post("/api/v1/site-settings/public", json={})
     assert res_public_post.status_code in (401, 405)
 
+
+def test_site_settings_validation_and_cache_invalidation(settings_client):
+    client = settings_client["client"]
+    admin_headers = _auth_header(settings_client["admin_token"])
+
+    # Invalid setting_type -> 422
+    res_bad_type = client.post(
+        "/api/v1/site-settings/",
+        headers=admin_headers,
+        json={"setting_key": "badTypeKey", "setting_value": "x", "setting_type": "CUSTOM"},
+    )
+    assert res_bad_type.status_code == 422
+
+    # Invalid setting_key (whitespace in middle) -> 422
+    res_bad_key = client.post(
+        "/api/v1/site-settings/",
+        headers=admin_headers,
+        json={"setting_key": "bad key", "setting_value": "x", "setting_type": "STRING"},
+    )
+    assert res_bad_key.status_code == 422
+
+    # Invalid JSON / NUMBER / BOOLEAN value on create -> 422
+    for s_type, bad_val in [
+        ("JSON", "{not-json"),
+        ("NUMBER", "abc"),
+        ("BOOLEAN", "maybe"),
+    ]:
+        res_bad_val = client.post(
+            "/api/v1/site-settings/",
+            headers=admin_headers,
+            json={"setting_key": f"bad_{s_type}", "setting_value": bad_val, "setting_type": s_type},
+        )
+        assert res_bad_val.status_code == 422
+
+    # Valid JSON created, warmed in public cache, then updated with invalid JSON -> 400
+    res_json = client.post(
+        "/api/v1/site-settings/",
+        headers=admin_headers,
+        json={"setting_key": "socialConfig", "setting_value": '{"fb":"a"}', "setting_type": "JSON"},
+    )
+    assert res_json.status_code == 201
+    setting_id = res_json.json()["id"]
+
+    res_pub_1 = client.get("/api/v1/site-settings/public")
+    assert res_pub_1.status_code == 200
+    assert res_pub_1.json()["settings"]["socialConfig"] == {"fb": "a"}
+
+    res_bad_update = client.put(
+        f"/api/v1/site-settings/{setting_id}",
+        headers=admin_headers,
+        json={"setting_value": "{broken"},
+    )
+    assert res_bad_update.status_code == 400
+    assert res_bad_update.json()["error_code"] == "INVALID_SETTING_VALUE"
+
+    # Valid update invalidates public cache immediately
+    res_good_update = client.put(
+        f"/api/v1/site-settings/{setting_id}",
+        headers=admin_headers,
+        json={"setting_value": '{"fb":"b"}'},
+    )
+    assert res_good_update.status_code == 200
+
+    res_pub_2 = client.get("/api/v1/site-settings/public")
+    assert res_pub_2.status_code == 200
+    assert res_pub_2.json()["settings"]["socialConfig"] == {"fb": "b"}
+
+

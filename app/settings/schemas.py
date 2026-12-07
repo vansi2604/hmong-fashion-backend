@@ -1,7 +1,15 @@
+import json
+import math
+import re
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+SiteSettingType = Literal["STRING", "TEXT", "BOOLEAN", "NUMBER", "JSON"]
+ALLOWED_SETTING_TYPES = {"STRING", "TEXT", "BOOLEAN", "NUMBER", "JSON"}
+SETTING_KEY_PATTERN = re.compile(r"^[a-zA-Z0-9_.-]+$")
+_BOOLEAN_VALUES = {"true", "false", "1", "0", "yes", "no"}
 
 
 def _normalize_optional_text(value: str | None) -> str | None:
@@ -9,6 +17,55 @@ def _normalize_optional_text(value: str | None) -> str | None:
         return None
     stripped = value.strip()
     return stripped or None
+
+
+def _validate_setting_key_value(value: str) -> str:
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValueError("setting_key không được để trống.")
+    if not SETTING_KEY_PATTERN.match(cleaned):
+        raise ValueError(
+            "setting_key chỉ được chứa chữ cái, chữ số, dấu gạch dưới (_), gạch ngang (-) hoặc dấu chấm (.)."
+        )
+    return cleaned
+
+
+def _validate_setting_type_value(value: str | None) -> str | None:
+    normalized = _normalize_optional_text(value)
+    if normalized is None:
+        return None
+    upper = normalized.upper()
+    if upper not in ALLOWED_SETTING_TYPES:
+        allowed = ", ".join(sorted(ALLOWED_SETTING_TYPES))
+        raise ValueError(f"setting_type không hợp lệ. Chỉ chấp nhận: {allowed}.")
+    return upper
+
+
+def validate_setting_value_for_type(
+    setting_type: str | None,
+    setting_value: str | None,
+) -> None:
+    """Kiểm tra tính hợp lệ của setting_value theo setting_type."""
+    if setting_value is None:
+        return
+
+    normalized_type = (setting_type or "STRING").strip().upper()
+    if normalized_type == "BOOLEAN":
+        if setting_value.strip().lower() not in _BOOLEAN_VALUES:
+            raise ValueError("Giá trị BOOLEAN phải là true/false, 1/0 hoặc yes/no.")
+    elif normalized_type == "NUMBER":
+        stripped = setting_value.strip()
+        try:
+            num = float(stripped)
+        except ValueError as exc:
+            raise ValueError("Giá trị NUMBER phải là số hợp lệ.") from exc
+        if not math.isfinite(num):
+            raise ValueError("Giá trị NUMBER không hợp lệ.")
+    elif normalized_type == "JSON":
+        try:
+            json.loads(setting_value)
+        except json.JSONDecodeError as exc:
+            raise ValueError("Giá trị JSON không đúng cú pháp JSON.") from exc
 
 
 class SiteSettingBase(BaseModel):
@@ -22,10 +79,9 @@ class SiteSettingBase(BaseModel):
         default=None,
         description="Giá trị cài đặt lưu dạng chuỗi/TEXT",
     )
-    setting_type: str | None = Field(
+    setting_type: SiteSettingType | None = Field(
         default="STRING",
-        max_length=30,
-        description="Kiểu dữ liệu của cài đặt (STRING, BOOLEAN, NUMBER, JSON, TEXT...)",
+        description="Kiểu dữ liệu của cài đặt (STRING, BOOLEAN, NUMBER, JSON, TEXT)",
     )
     description: str | None = Field(
         default=None,
@@ -35,19 +91,19 @@ class SiteSettingBase(BaseModel):
     @field_validator("setting_key")
     @classmethod
     def validate_setting_key(cls, value: str) -> str:
-        cleaned = value.strip()
-        if not cleaned:
-            raise ValueError("setting_key không được để trống.")
-        return cleaned
+        return _validate_setting_key_value(value)
 
-    @field_validator("setting_type")
+    @field_validator("setting_type", mode="before")
     @classmethod
     def validate_setting_type(cls, value: str | None) -> str | None:
-        return _normalize_optional_text(value)
+        return _validate_setting_type_value(value)
 
 
 class SiteSettingCreate(SiteSettingBase):
-    pass
+    @model_validator(mode="after")
+    def validate_typed_value(self) -> "SiteSettingCreate":
+        validate_setting_value_for_type(self.setting_type, self.setting_value)
+        return self
 
 
 class SiteSettingUpdate(BaseModel):
@@ -61,10 +117,9 @@ class SiteSettingUpdate(BaseModel):
         default=None,
         description="Giá trị cài đặt mới",
     )
-    setting_type: str | None = Field(
+    setting_type: SiteSettingType | None = Field(
         default=None,
-        max_length=30,
-        description="Kiểu dữ liệu mới",
+        description="Kiểu dữ liệu mới (STRING, BOOLEAN, NUMBER, JSON, TEXT)",
     )
     description: str | None = Field(
         default=None,
@@ -76,15 +131,12 @@ class SiteSettingUpdate(BaseModel):
     def validate_setting_key(cls, value: str | None) -> str | None:
         if value is None:
             return None
-        cleaned = value.strip()
-        if not cleaned:
-            raise ValueError("setting_key không được để trống.")
-        return cleaned
+        return _validate_setting_key_value(value)
 
-    @field_validator("setting_type")
+    @field_validator("setting_type", mode="before")
     @classmethod
     def validate_setting_type(cls, value: str | None) -> str | None:
-        return _normalize_optional_text(value)
+        return _validate_setting_type_value(value)
 
 
 class SiteSettingBulkUpsertRequest(BaseModel):

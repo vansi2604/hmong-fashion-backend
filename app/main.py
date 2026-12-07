@@ -10,7 +10,12 @@ from app.core.exceptions import register_exception_handlers
 import app.auth.models  # Register auth models into Base.metadata
 import app.cart.models  # Register carts & cart_items into Base.metadata
 import app.categories.models  # Register product_categories & links into Base.metadata
+import app.media.models  # Register media_files into Base.metadata
+import app.orders.models  # Register orders, order_items, payments, shipments into Base.metadata
+import app.products.models  # Register products & product_images into Base.metadata
+import app.rentals.models  # Register rental_bookings into Base.metadata
 import app.settings.models  # Register site_settings model into Base.metadata
+import app.tailors.models  # Register tailor_orders into Base.metadata
 
 # Feature-based routers
 from app.auth import admin_router, auth_router
