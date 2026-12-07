@@ -29,6 +29,7 @@ from app.tailors.router import router as tailors_router
 from app.orders.router import router as orders_router
 from app.settings.router import public_router as public_settings_router
 from app.settings.router import router as settings_router
+from app.settings.router import staff_router as staff_settings_router
 
 
 @asynccontextmanager
@@ -93,6 +94,7 @@ def create_app() -> FastAPI:
     application.include_router(orders_router, prefix=settings.api_v1_prefix)
     application.include_router(cart_router, prefix=settings.api_v1_prefix)
     application.include_router(public_settings_router, prefix=settings.api_v1_prefix)
+    application.include_router(staff_settings_router, prefix=settings.api_v1_prefix)
     application.include_router(settings_router, prefix=settings.api_v1_prefix)
 
     @application.get("/", tags=["Root"])

@@ -9,6 +9,8 @@ from app.core.exceptions import ErrorResponse, NotFoundException
 from app.settings.models import SiteSetting
 from app.settings.schemas import (
     PublicSiteSettingsResponse,
+    SearchSuggestionsResponse,
+    SearchSuggestionsUpdateRequest,
     SiteSettingBulkUpsertRequest,
     SiteSettingCreate,
     SiteSettingResponse,
@@ -19,9 +21,11 @@ from app.settings.services import (
     create_site_setting,
     delete_site_setting,
     get_public_site_settings,
+    get_search_suggestions,
     get_site_setting_by_id,
     get_site_setting_by_key,
     get_site_settings,
+    update_search_suggestions,
     update_site_setting,
 )
 
@@ -30,6 +34,17 @@ DbSession = Annotated[Session, Depends(get_db)]
 public_router = APIRouter(
     prefix="/site-settings",
     tags=["Site Settings - Cài đặt trang web (Public Read)"],
+)
+
+staff_router = APIRouter(
+    prefix="/site-settings",
+    tags=["Site Settings - Gợi ý tìm kiếm (Staff & Admin)"],
+    dependencies=[Depends(require_roles("ROLE_ADMIN", "ROLE_STAFF"))],
+    responses={
+        401: {"model": ErrorResponse, "description": "Chưa xác thực hoặc token không hợp lệ"},
+        403: {"model": ErrorResponse, "description": "Yêu cầu quyền nhân viên hoặc quản trị viên"},
+        422: {"model": ErrorResponse, "description": "Lỗi xác thực dữ liệu đầu vào"},
+    },
 )
 
 router = APIRouter(
@@ -82,6 +97,41 @@ def read_public_site_settings(db: DbSession):
     return PublicSiteSettingsResponse(
         settings=parsed_settings,
         updated_at=latest_updated_at,
+    )
+
+
+@staff_router.get(
+    "/search-suggestions",
+    response_model=SearchSuggestionsResponse,
+    summary="[Staff & Admin] Lấy cấu hình từ khóa gợi ý tìm kiếm nhanh",
+)
+def read_search_suggestions(db: DbSession):
+    show_enabled, suggestions, updated_at = get_search_suggestions(db=db)
+    return SearchSuggestionsResponse(
+        show_search_suggestions=show_enabled,
+        suggestions=suggestions,
+        updated_at=updated_at,
+    )
+
+
+@staff_router.put(
+    "/search-suggestions",
+    response_model=SearchSuggestionsResponse,
+    summary="[Staff & Admin] Cập nhật từ khóa gợi ý tìm kiếm nhanh",
+)
+def save_search_suggestions(
+    payload: SearchSuggestionsUpdateRequest,
+    db: DbSession,
+):
+    show_enabled, suggestions, updated_at = update_search_suggestions(
+        db=db,
+        suggestions=payload.suggestions,
+        show_search_suggestions=payload.show_search_suggestions,
+    )
+    return SearchSuggestionsResponse(
+        show_search_suggestions=show_enabled,
+        suggestions=suggestions,
+        updated_at=updated_at,
     )
 
 

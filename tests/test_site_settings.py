@@ -464,3 +464,79 @@ def test_site_settings_validation_and_cache_invalidation(settings_client):
     assert res_pub_2.json()["settings"]["socialConfig"] == {"fb": "b"}
 
 
+def test_search_suggestions_staff_and_admin_access(settings_client):
+    client = settings_client["client"]
+    admin_headers = _auth_header(settings_client["admin_token"])
+    staff_headers = _auth_header(settings_client["staff_token"])
+    customer_headers = _auth_header(settings_client["customer_token"])
+
+    # Unauthenticated -> 401
+    assert client.get("/api/v1/site-settings/search-suggestions").status_code == 401
+    assert (
+        client.put(
+            "/api/v1/site-settings/search-suggestions",
+            json={"suggestions": ["Váy hoa"]},
+        ).status_code
+        == 401
+    )
+
+    # Customer -> 403
+    assert (
+        client.get("/api/v1/site-settings/search-suggestions", headers=customer_headers).status_code
+        == 403
+    )
+    assert (
+        client.put(
+            "/api/v1/site-settings/search-suggestions",
+            headers=customer_headers,
+            json={"suggestions": ["Váy hoa"]},
+        ).status_code
+        == 403
+    )
+
+    # Staff can read default suggestions
+    res_staff_get = client.get("/api/v1/site-settings/search-suggestions", headers=staff_headers)
+    assert res_staff_get.status_code == 200
+    assert res_staff_get.json()["show_search_suggestions"] is True
+    assert "Áo khoác thổ cẩm" in res_staff_get.json()["suggestions"]
+
+    # Staff can update suggestions (trims & deduplicates case-insensitively)
+    res_staff_put = client.put(
+        "/api/v1/site-settings/search-suggestions",
+        headers=staff_headers,
+        json={
+            "show_search_suggestions": True,
+            "suggestions": [
+                "  Áo dài thổ cẩm  ",
+                "áo dài thổ cẩm",
+                "",
+                "Khăn sáp ong Sa Pa",
+            ],
+        },
+    )
+    assert res_staff_put.status_code == 200
+    assert res_staff_put.json()["suggestions"] == ["Áo dài thổ cẩm", "Khăn sáp ong Sa Pa"]
+
+    # Admin can also update & toggle visibility, and /public reflects it
+    res_admin_put = client.put(
+        "/api/v1/site-settings/search-suggestions",
+        headers=admin_headers,
+        json={
+            "show_search_suggestions": False,
+            "suggestions": ["Vòng bạc Hmong", "May đo bản Tả Van"],
+        },
+    )
+    assert res_admin_put.status_code == 200
+    assert res_admin_put.json()["show_search_suggestions"] is False
+    assert res_admin_put.json()["suggestions"] == ["Vòng bạc Hmong", "May đo bản Tả Van"]
+
+    res_pub = client.get("/api/v1/site-settings/public")
+    assert res_pub.status_code == 200
+    assert res_pub.json()["settings"]["showSearchSuggestions"] is False
+    assert res_pub.json()["settings"]["searchSuggestions"] == [
+        "Vòng bạc Hmong",
+        "May đo bản Tả Van",
+    ]
+
+
+

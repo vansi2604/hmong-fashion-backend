@@ -20,6 +20,14 @@ _PUBLIC_CACHE_TTL_SECONDS = 30.0
 _public_cache_lock = threading.Lock()
 _public_cache: dict[str, tuple[float, dict[str, Any], datetime | None]] = {}
 
+DEFAULT_SEARCH_SUGGESTIONS: list[str] = [
+    "Áo khoác thổ cẩm",
+    "Khăn batik sáp ong",
+    "Đầm linen cách tân",
+    "Vòng bạc Hmong",
+    "May đo bản Tả Van",
+]
+
 
 def _get_cache_key(db: Session) -> str:
     bind = db.get_bind()
@@ -229,3 +237,61 @@ def delete_site_setting(db: Session, setting: SiteSetting) -> None:
     db.delete(setting)
     db.commit()
     invalidate_public_settings_cache(db)
+
+
+def get_search_suggestions(db: Session) -> tuple[bool, list[str], datetime | None]:
+    """Lấy cấu hình gợi ý tìm kiếm nhanh từ `site_settings` (kèm mặc định)."""
+    show_row = get_site_setting_by_key(db, "showSearchSuggestions")
+    tags_row = get_site_setting_by_key(db, "searchSuggestions")
+
+    show_enabled = True
+    if show_row is not None:
+        parsed_show = _parse_public_setting_value(show_row)
+        if isinstance(parsed_show, bool):
+            show_enabled = parsed_show
+
+    suggestions = list(DEFAULT_SEARCH_SUGGESTIONS)
+    if tags_row is not None:
+        parsed_tags = _parse_public_setting_value(tags_row)
+        if isinstance(parsed_tags, list):
+            suggestions = [
+                item.strip()
+                for item in parsed_tags
+                if isinstance(item, str) and item.strip()
+            ]
+
+    timestamps = [
+        row.updated_at
+        for row in (show_row, tags_row)
+        if row is not None and row.updated_at is not None
+    ]
+    latest_updated_at = max(timestamps) if timestamps else None
+    return show_enabled, suggestions, latest_updated_at
+
+
+def update_search_suggestions(
+    db: Session,
+    suggestions: list[str],
+    show_search_suggestions: bool | None = None,
+) -> tuple[bool, list[str], datetime | None]:
+    """Cập nhật danh sách từ khóa gợi ý tìm kiếm nhanh (cho phép Staff và Admin)."""
+    items = [
+        SiteSettingCreate(
+            setting_key="searchSuggestions",
+            setting_value=json.dumps(suggestions, ensure_ascii=False),
+            setting_type="JSON",
+            description="Danh sách từ khóa gợi ý tìm kiếm nhanh trên thanh tìm kiếm",
+        )
+    ]
+    if show_search_suggestions is not None:
+        items.append(
+            SiteSettingCreate(
+                setting_key="showSearchSuggestions",
+                setting_value="true" if show_search_suggestions else "false",
+                setting_type="BOOLEAN",
+                description="Bật / tắt dòng gợi ý từ khóa dưới thanh tìm kiếm",
+            )
+        )
+
+    bulk_upsert_site_settings(db=db, items=items)
+    return get_search_suggestions(db=db)

@@ -168,3 +168,41 @@ class SiteSettingResponse(SiteSettingBase):
 class PublicSiteSettingsResponse(BaseModel):
     settings: dict[str, Any]
     updated_at: datetime | None = None
+
+
+class SearchSuggestionsResponse(BaseModel):
+    show_search_suggestions: bool = True
+    suggestions: list[str]
+    updated_at: datetime | None = None
+
+
+class SearchSuggestionsUpdateRequest(BaseModel):
+    show_search_suggestions: bool | None = Field(
+        default=None,
+        description="Bật/tắt hiển thị khối gợi ý tìm kiếm trên thanh tìm kiếm",
+    )
+    suggestions: list[str] = Field(
+        ...,
+        max_length=20,
+        description="Danh sách từ khóa gợi ý tìm kiếm nhanh (tối đa 20 từ khóa)",
+    )
+
+    @field_validator("suggestions")
+    @classmethod
+    def validate_suggestions(cls, value: list[str]) -> list[str]:
+        cleaned_list: list[str] = []
+        seen_lower: set[str] = set()
+        for raw_item in value:
+            cleaned = raw_item.strip()
+            if not cleaned:
+                continue
+            if len(cleaned) > 60:
+                raise ValueError(
+                    f"Từ khóa gợi ý '{cleaned[:20]}...' vượt quá giới hạn 60 ký tự."
+                )
+            lowered = cleaned.lower()
+            if lowered in seen_lower:
+                continue
+            seen_lower.add(lowered)
+            cleaned_list.append(cleaned)
+        return cleaned_list
